@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { StyleSheet, View, Text, SafeAreaView, Platform, Alert, Dimensions, TouchableOpacity, AppState } from 'react-native';
+import { StyleSheet, View, Text, SafeAreaView, Platform, Alert, Dimensions, TouchableOpacity, AppState, StatusBar as RNStatusBar } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
@@ -943,20 +943,26 @@ export default function App() {
     }
   };
 
+  const androidTopInset = Platform.OS === 'android' ? Math.max(RNStatusBar.currentHeight || 28, 34) : 0;
+  const androidBottomInset = Platform.OS === 'android' ? 14 : 0;
+
   return (
     <AppErrorBoundary>
       <View style={styles.container}>
-        <SafeAreaView style={styles.container}>
-          <StatusBar
-            style={showSplash ? 'dark' : 'light'}
-            backgroundColor={showSplash ? '#e0f7ff' : '#0f172a'}
-          />
-          <View style={styles.screenContent}>
-            {renderScreen()}
+        {showSplash ? (
+          <View style={styles.container}>
+            <StatusBar style="dark" backgroundColor="#e0f7ff" />
+            <PremiumSplashScreen onFinish={handleSplashFinish} isReady={isAppReady} />
           </View>
-          <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
-        </SafeAreaView>
-        {showSplash && <PremiumSplashScreen onFinish={handleSplashFinish} isReady={isAppReady} />}
+        ) : (
+          <SafeAreaView style={[styles.container, { paddingTop: androidTopInset, paddingBottom: androidBottomInset }]}>
+            <StatusBar style="light" backgroundColor="#0f172a" />
+            <View style={styles.screenContent}>
+              {renderScreen()}
+            </View>
+            <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
+          </SafeAreaView>
+        )}
       </View>
     </AppErrorBoundary>
   );

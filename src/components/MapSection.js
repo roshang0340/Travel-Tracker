@@ -150,7 +150,7 @@ function NativeOsmTileMap({
     return { x: wp.x - originX, y: wp.y - originY };
   };
 
-  // Build visible OSM tiles
+  // Build visible street map tiles (ArcGIS World Street Map allows mobile clients cleanly)
   const nTiles = Math.pow(2, zoom);
   const minTx = Math.floor(originX / TILE_SIZE);
   const maxTx = Math.floor((originX + viewW) / TILE_SIZE);
@@ -165,7 +165,7 @@ function NativeOsmTileMap({
         key: `${zoom}_${tx}_${ty}`,
         left: tx * TILE_SIZE - originX,
         top: ty * TILE_SIZE - originY,
-        uri: `https://tile.openstreetmap.org/${zoom}/${wrappedTx}/${ty}.png`,
+        uri: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wrappedTx}`,
       });
     }
   }
@@ -207,7 +207,7 @@ function NativeOsmTileMap({
         {tiles.map((t) => (
           <Image
             key={t.key}
-            source={{ uri: t.uri, headers: { 'User-Agent': 'TravelTrackerApp/1.0' } }}
+            source={{ uri: t.uri }}
             style={{
               position: 'absolute',
               left: t.left,
