@@ -18,8 +18,8 @@ export default function TripReplayControls({
   totalDistanceKm = 0
 }) {
   const progressPercent = totalPoints > 1 ? Math.min(100, Math.max(0, (currentIndex / (totalPoints - 1)) * 100)) : 0;
-  const speedDisplay = currentPoint && currentPoint.speed !== undefined && currentPoint.speed !== null 
-    ? `${currentPoint.speed.toFixed(1)} km/h` 
+  const speedDisplay = currentPoint && typeof currentPoint.speed === 'number' && !isNaN(currentPoint.speed)
+    ? `${currentPoint.speed.toFixed(1)} km/h`
     : '0.0 km/h';
 
   const nextSpeed = speedMultiplier === 1 ? 2 : speedMultiplier === 2 ? 4 : 1;

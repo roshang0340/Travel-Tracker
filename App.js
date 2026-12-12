@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { StyleSheet, View, Text, SafeAreaView, Platform, Alert, Dimensions, TouchableOpacity, AppState } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
@@ -43,12 +43,16 @@ import {
   estimateTravelMode,
   TripSegmentTracker,
   MOVEMENT_STATES,
-  TRAVEL_MODES
+  TRAVEL_MODES,
+  ensureLocationServicesReady
 } from './src/utils/location';
 
 import {
   startBackgroundTracking,
   stopBackgroundTracking,
+  isBackgroundTrackingRunning,
+  startHomeGeofencing,
+  stopHomeGeofencing,
   BACKGROUND_LOCATION_TASK
 } from './src/utils/backgroundLocation';
 
@@ -70,8 +74,13 @@ import StopsList from './src/components/StopsList';
 import AnalyticsView from './src/components/AnalyticsView';
 import HistoryList from './src/components/HistoryList';
 import SettingsView from './src/components/SettingsView';
+import PremiumSplashScreen from './src/components/PremiumSplashScreen';
 
 export default function App() {
+  const [showSplash, setShowSplash] = useState(true);
+  const [isAppReady, setIsAppReady] = useState(false);
+  const handleSplashFinish = useCallback(() => setShowSplash(false), []);
+
   // Tabs: 'map' | 'stops' | 'analytics' | 'history' | 'settings'
   const [activeTab, setActiveTab] = useState('map'); 
   const [homeLocation, setHomeLocation] = useState(null);
@@ -99,32 +108,58 @@ export default function App() {
   // Stable references for location watcher & state machine evaluation
   const watcherRef = useRef(null);
   const isStartingWatcherRef = useRef(false);
+  const isAutoStartingRef = useRef(false);
   const stopDetectorRef = useRef(new StopDetector());
   const segmentTrackerRef = useRef(new TripSegmentTracker());
   const isTrackingRef = useRef(isTracking);
+  const isRecoveredPendingRef = useRef(isRecoveredPending);
   const currentTripRef = useRef(currentTrip);
   const routePointsRef = useRef(routePoints);
   const stopsRef = useRef(stops);
   const homeLocationRef = useRef(homeLocation);
   const homeGeofenceStateRef = useRef(homeGeofenceState);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
 
   // Synchronize state values with stable refs
   useEffect(() => { isTrackingRef.current = isTracking; }, [isTracking]);
+  useEffect(() => { isRecoveredPendingRef.current = isRecoveredPending; }, [isRecoveredPending]);
   useEffect(() => { currentTripRef.current = currentTrip; }, [currentTrip]);
   useEffect(() => { routePointsRef.current = routePoints; }, [routePoints]);
   useEffect(() => { stopsRef.current = stops; }, [stops]);
   useEffect(() => { homeLocationRef.current = homeLocation; }, [homeLocation]);
   useEffect(() => { homeGeofenceStateRef.current = homeGeofenceState; }, [homeGeofenceState]);
+  useEffect(() => { notificationsEnabledRef.current = notificationsEnabled; }, [notificationsEnabled]);
 
-  // AppState listener: Sync latest active trip state from AsyncStorage when app returns to foreground
+  // AppState listener: Sync trips & background state when returning from background/closed state
   useEffect(() => {
     const subscription = AppState.addEventListener('change', async (nextAppState) => {
-      if (nextAppState === 'active' && isTrackingRef.current) {
-        const active = await getActiveTrip();
+      if (nextAppState === 'active') {
+        const [active, bgRunning, trips, geoState] = await Promise.all([
+          getActiveTrip(),
+          isBackgroundTrackingRunning(),
+          getTrips(),
+          getHomeGeofenceState()
+        ]);
+        setPastTrips(trips);
+        setHomeGeofenceState(geoState);
+
         if (active && active.currentTrip) {
-          setCurrentTrip(active.currentTrip);
-          setRoutePoints(active.routePoints || []);
-          setStops(active.stops || []);
+          if (bgRunning || isTrackingRef.current) {
+            setCurrentTrip(active.currentTrip);
+            setRoutePoints(active.routePoints || []);
+            setStops(active.stops || []);
+            setIsTracking(true);
+            setIsRecoveredPending(false);
+            await startForegroundWatcher();
+          }
+        } else if (isTrackingRef.current) {
+          // Trip auto-completed in background while minimized
+          setIsTracking(false);
+          setIsRecoveredPending(false);
+          setCurrentTrip(null);
+          setRoutePoints([]);
+          setStops([]);
+          setDwellGroup([]);
         }
       }
     });
@@ -134,32 +169,54 @@ export default function App() {
     };
   }, []);
 
-  // Load initial configurations and active trip recovery on app mount
+  // Load initial configurations, start Home geofencing, and recover/resume active trip on mount
   useEffect(() => {
     async function loadData() {
-      const home = await getHomeLocation();
-      const trips = await getTrips();
-      const geoState = await getHomeGeofenceState();
-      
-      setPastTrips(trips);
-      setHomeGeofenceState(geoState);
-      setActiveTab('map');
+      try {
+        const home = await getHomeLocation();
+        const trips = await getTrips();
+        const geoState = await getHomeGeofenceState();
+        
+        setPastTrips(trips);
+        setHomeGeofenceState(geoState);
+        setActiveTab('map');
 
-      if (home) {
-        setHomeLocation(home);
-      }
+        if (home) {
+          setHomeLocation(home);
+          homeLocationRef.current = home;
+        }
 
-      // Check for active uncompleted trip recovery from AsyncStorage
-      const recoveredActive = await getActiveTrip();
-      if (recoveredActive && recoveredActive.currentTrip) {
-        setCurrentTrip(recoveredActive.currentTrip);
-        setRoutePoints(recoveredActive.routePoints || []);
-        setStops(recoveredActive.stops || []);
-        setIsRecoveredPending(true); // Prompts user: Resume or Discard
+        await requestPermissions();
+
+        // Check for active uncompleted trip recovery from AsyncStorage
+        const [recoveredActive, bgRunning] = await Promise.all([
+          getActiveTrip(),
+          isBackgroundTrackingRunning()
+        ]);
+
+        if (recoveredActive && recoveredActive.currentTrip) {
+          setCurrentTrip(recoveredActive.currentTrip);
+          setRoutePoints(recoveredActive.routePoints || []);
+          setStops(recoveredActive.stops || []);
+
+          if (bgRunning) {
+            // Background service is still actively recording — resume seamlessly
+            setIsRecoveredPending(false);
+            setIsTracking(true);
+            await startForegroundWatcher();
+          } else {
+            setIsRecoveredPending(true); // Prompts user: Resume or Discard
+          }
+        } else if (home) {
+          // Start idle Home Geofence monitoring + foreground watcher for Auto-Start
+          await startHomeGeofencing(home);
+          await startForegroundWatcher();
+        }
+      } finally {
+        setIsAppReady(true);
       }
     }
     loadData();
-    requestPermissions();
   }, []);
 
   // Fetch last completed trip's points & stops for main Analytics tab when idle
@@ -188,6 +245,16 @@ export default function App() {
         if (locStatus !== 'granted') {
           console.warn('Foreground location permission denied.');
         } else {
+          if (Platform.OS === 'android' && typeof Location.enableNetworkProviderAsync === 'function') {
+            try {
+              const servicesEnabled = await Location.hasServicesEnabledAsync();
+              if (!servicesEnabled) {
+                await Location.enableNetworkProviderAsync();
+              }
+            } catch (gpsErr) {
+              console.warn('Device location prompt skipped or dismissed:', gpsErr);
+            }
+          }
           try {
             await Location.requestBackgroundPermissionsAsync();
           } catch (bgErr) {
@@ -226,7 +293,7 @@ export default function App() {
   };
 
   // GPS SUBSCRIPTION ENGINE MANAGEMENT
-  const startLocationWatcher = async () => {
+  const startForegroundWatcher = async () => {
     if (watcherRef.current || isStartingWatcherRef.current) return;
     isStartingWatcherRef.current = true;
 
@@ -260,9 +327,7 @@ export default function App() {
     }
 
     try {
-      await startBackgroundTracking();
-
-      const { status } = await Location.requestForegroundPermissionsAsync();
+      const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
         isStartingWatcherRef.current = false;
         return;
@@ -284,18 +349,15 @@ export default function App() {
         }
       );
     } catch (e) {
-      console.error('Failed to start location watcher:', e);
+      console.error('Failed to start foreground location watcher:', e);
       watcherRef.current = null;
     } finally {
       isStartingWatcherRef.current = false;
     }
   };
 
-  const stopLocationWatcher = async () => {
+  const stopForegroundWatcher = () => {
     isStartingWatcherRef.current = false;
-    if (Platform.OS !== 'web') {
-      await stopBackgroundTracking();
-    }
     if (watcherRef.current) {
       try {
         watcherRef.current.remove();
@@ -306,16 +368,35 @@ export default function App() {
     }
   };
 
-  // Clean up location subscription on unmount
+  const startLocationWatcher = async () => {
+    if (Platform.OS !== 'web') {
+      await startBackgroundTracking();
+    }
+    await startForegroundWatcher();
+  };
+
+  const stopLocationWatcher = async (keepIdleHomeWatcher = false) => {
+    if (Platform.OS !== 'web') {
+      await stopBackgroundTracking();
+    }
+    if (!keepIdleHomeWatcher) {
+      stopForegroundWatcher();
+    }
+  };
+
+  // Only remove foreground UI watcher on unmount; keep background tracking service running!
   useEffect(() => {
     return () => {
-      stopLocationWatcher();
+      stopForegroundWatcher();
     };
   }, []);
 
   // CORE LOCATION UPDATE HANDLER
   const handleLocationUpdate = async (locationInput) => {
     if (!locationInput) return;
+    if (Platform.OS !== 'web' && AppState.currentState !== 'active') {
+      return;
+    }
 
     // Standardize coordinate & sensor metadata extraction
     const coords = locationInput.coords || locationInput;
@@ -342,22 +423,25 @@ export default function App() {
 
     const home = homeLocationRef.current;
     const currentGeofenceState = homeGeofenceStateRef.current;
+    let geofenceTransition = 'NONE';
 
     // Evaluate Home Geofence State Machine (Transition Triggering Only)
     if (home) {
       const geofenceRes = checkHomeGeofenceTransition(currentCoords, home, currentGeofenceState, 100);
+      geofenceTransition = geofenceRes.transition;
 
       if (geofenceRes.newState !== currentGeofenceState) {
+        homeGeofenceStateRef.current = geofenceRes.newState;
         setHomeGeofenceState(geofenceRes.newState);
         await saveHomeGeofenceState(geofenceRes.newState);
       }
 
       if (geofenceRes.transition === 'LEFT_HOME') {
         triggerHaptic();
-        await notifyLeftHome(home.name || 'Home', notificationsEnabled);
+        await notifyLeftHome(home.name || 'Home', notificationsEnabledRef.current);
       } else if (geofenceRes.transition === 'ARRIVED_HOME') {
         triggerHaptic();
-        await notifyArrivedHome(home.name || 'Home', notificationsEnabled);
+        await notifyArrivedHome(home.name || 'Home', notificationsEnabledRef.current);
       }
     }
 
@@ -473,30 +557,45 @@ export default function App() {
         stops: updatedStops
       });
 
-      // Check Auto-Stop Geofence: within 100m of Home
-      if (home && isWithinRadius(currentCoords, home, 100)) {
+      // Check Auto-Stop Geofence: only auto-stop when returning Home after leaving or traveling > 100m
+      const hasLeftOrTraveled = geofenceTransition === 'ARRIVED_HOME'
+        || currentGeofenceState === GEOFENCE_STATES.AWAY
+        || (updatedTrip.totalDistance || 0) > 0.1;
+      if (home && hasLeftOrTraveled && isWithinRadius(currentCoords, home, 100)) {
         await executeStopTracking(updatedTrip, updatedPoints, updatedStops, true);
       }
 
-    } else if (!isRecoveredPending) {
+    } else if (!isRecoveredPendingRef.current && !isAutoStartingRef.current) {
       // IDLE MODE: Check Auto-Start Geofence: moved > 100m away from Home
       if (home && !isWithinRadius(currentCoords, home, 100)) {
-        await executeStartTracking(currentCoords, true);
+        isAutoStartingRef.current = true;
+        try {
+          await executeStartTracking(currentCoords, true);
+        } finally {
+          isAutoStartingRef.current = false;
+        }
       }
     }
   };
 
   // Start trip tracking
   const executeStartTracking = async (startCoordsInput = null, isAutoTriggered = false) => {
-    triggerHaptic();
-
     let initialLocation = startCoordsInput;
 
     if (!initialLocation && Platform.OS !== 'web') {
+      const readiness = await ensureLocationServicesReady();
+      if (!readiness.ready) {
+        return;
+      }
+
       try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
-          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        let loc = null;
+        try {
+          loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        } catch (fixErr) {
+          loc = await Location.getLastKnownPositionAsync();
+        }
+        if (loc && loc.coords) {
           initialLocation = {
             lat: loc.coords.latitude,
             lng: loc.coords.longitude,
@@ -510,6 +609,8 @@ export default function App() {
         console.warn('Failed to fetch initial GPS fix:', e);
       }
     }
+
+    triggerHaptic();
 
     if (!initialLocation && Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
       try {
@@ -602,8 +703,9 @@ export default function App() {
   const executeStopTracking = async (tripToSave = null, pointsToSave = null, stopsToSave = null, isAutoTriggered = false) => {
     triggerHaptic();
 
-    // Remove location watcher subscription & background updates
-    await stopLocationWatcher();
+    // Stop active trip background updates; keep foreground idle watcher if Home geofence is configured
+    const hasHome = Boolean(homeLocationRef.current);
+    await stopLocationWatcher(hasHome);
 
     const activeTrip = tripToSave || currentTripRef.current;
     const activePoints = pointsToSave || routePointsRef.current;
@@ -644,8 +746,13 @@ export default function App() {
     setStops([]);
     setDwellGroup([]);
 
+    // Re-arm Home geofence if configured
+    if (homeLocationRef.current) {
+      await startHomeGeofencing(homeLocationRef.current);
+    }
+
     // Notify trip completed
-    await notifyTripCompleted(completedTrip.id, completedTrip.totalDistance, notificationsEnabled);
+    await notifyTripCompleted(completedTrip.id, completedTrip.totalDistance, notificationsEnabledRef.current);
   };
 
   // User Actions for Recovered Active Trip
@@ -654,12 +761,12 @@ export default function App() {
     setIsRecoveredPending(false);
     setIsTracking(true);
     await startLocationWatcher();
-    await notifyTrackingStarted(currentTrip?.id, notificationsEnabled);
+    await notifyTrackingStarted(currentTrip?.id, notificationsEnabledRef.current);
   };
 
   const discardRecoveredTrip = async () => {
     triggerHaptic();
-    await stopLocationWatcher();
+    await stopLocationWatcher(Boolean(homeLocationRef.current));
     await clearActiveTrip();
     stopDetectorRef.current.reset();
     setCurrentTrip(null);
@@ -678,7 +785,8 @@ export default function App() {
 
   // Clear all data callback
   const handleClearAllData = async () => {
-    await stopLocationWatcher();
+    await stopLocationWatcher(false);
+    await stopHomeGeofencing();
     stopDetectorRef.current.reset();
     await clearAllData();
     setHomeLocation(null);
@@ -698,9 +806,14 @@ export default function App() {
   // Clear Home location callback
   const handleClearHomeLocation = async () => {
     setHomeLocation(null);
+    homeLocationRef.current = null;
     await saveHomeLocation(null);
     setHomeGeofenceState(GEOFENCE_STATES.UNKNOWN);
     await saveHomeGeofenceState(GEOFENCE_STATES.UNKNOWN);
+    await stopHomeGeofencing();
+    if (!isTrackingRef.current) {
+      stopForegroundWatcher();
+    }
   };
 
   // Render Screens based on selected Bottom Navigation Tab
@@ -738,7 +851,9 @@ export default function App() {
                   ? `Started: ${formatTime(currentTrip?.startTime)} | Distance: ${(currentTrip?.totalDistance || 0).toFixed(2)} km | ${routePoints.length} points`
                   : isTracking 
                     ? `Distance: ${((currentTrip?.totalDistance) || 0).toFixed(2)} km | Stops: ${stops.length}`
-                    : 'Trip starts automatically when leaving Home (>100m)'}
+                    : homeLocation
+                      ? `Auto-Start armed: Trip starts when leaving ${homeLocation.name || 'Home'} (>100m)`
+                      : 'Set Home Location in Settings to enable Auto-Start (>100m)'}
               </Text>
 
               {isRecoveredPending ? (
@@ -806,8 +921,12 @@ export default function App() {
             homeLocation={homeLocation}
             onHomeLocationSaved={async (newHome) => {
               setHomeLocation(newHome);
+              homeLocationRef.current = newHome;
               setHomeGeofenceState(GEOFENCE_STATES.UNKNOWN);
+              homeGeofenceStateRef.current = GEOFENCE_STATES.UNKNOWN;
               await saveHomeGeofenceState(GEOFENCE_STATES.UNKNOWN);
+              await startHomeGeofencing(newHome);
+              await startForegroundWatcher();
               setActiveTab('map');
             }}
             onClearHomeLocation={handleClearHomeLocation}
@@ -825,13 +944,19 @@ export default function App() {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar style="light" backgroundColor="#0f172a" />
-      <View style={styles.screenContent}>
-        {renderScreen()}
-      </View>
-      <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
-    </SafeAreaView>
+    <View style={styles.container}>
+      <SafeAreaView style={styles.container}>
+        <StatusBar
+          style={showSplash ? 'dark' : 'light'}
+          backgroundColor={showSplash ? '#e0f7ff' : '#0f172a'}
+        />
+        <View style={styles.screenContent}>
+          {renderScreen()}
+        </View>
+        <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
+      </SafeAreaView>
+      {showSplash && <PremiumSplashScreen onFinish={handleSplashFinish} isReady={isAppReady} />}
+    </View>
   );
 }
 

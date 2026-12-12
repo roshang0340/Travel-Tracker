@@ -1,8 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, TextInput, Alert, Switch, Platform, ScrollView } from 'react-native';
-import { Home, Trash2, MapPin, Check, RefreshCw, AlertTriangle, Bell, Download, ShieldCheck, Database, HardDrive } from 'lucide-react-native';
+import { Home, Trash2, MapPin, Check, RefreshCw, AlertTriangle, Bell, Download, ShieldCheck, HardDrive, FileText, Table } from 'lucide-react-native';
 import * as Location from 'expo-location';
-import { saveHomeLocation, exportTripDataJSON, getTotalPointsCount } from '../utils/db';
+import { saveHomeLocation, exportTripDataReadable, getTotalPointsCount } from '../utils/db';
+import { ensureLocationServicesReady } from '../utils/location';
+
+function showAlert(title, message) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.alert(`${title}: ${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}
 
 export default function SettingsView({
   homeLocation,
@@ -18,7 +27,7 @@ export default function SettingsView({
   const [latInput, setLatInput] = useState(homeLocation?.lat ? String(homeLocation.lat) : '');
   const [lngInput, setLngInput] = useState(homeLocation?.lng ? String(homeLocation.lng) : '');
   const [isLoadingGPS, setIsLoadingGPS] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState(null);
   const [totalPointsCount, setTotalPointsCount] = useState(0);
 
   // Fetch total stored points count for storage summary
@@ -34,22 +43,29 @@ export default function SettingsView({
   const handleDetectGPS = async () => {
     setIsLoadingGPS(true);
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Please enable Location services to auto-detect coordinates.');
-        setIsLoadingGPS(false);
+      const readiness = await ensureLocationServicesReady();
+      if (!readiness.ready) {
         return;
       }
-      
-      const loc = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced
-      });
 
-      setLatInput(String(loc.coords.latitude));
-      setLngInput(String(loc.coords.longitude));
+      let loc = null;
+      try {
+        loc = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced
+        });
+      } catch (fixErr) {
+        loc = await Location.getLastKnownPositionAsync();
+      }
+
+      if (loc && loc.coords) {
+        setLatInput(String(loc.coords.latitude));
+        setLngInput(String(loc.coords.longitude));
+      } else {
+        showAlert('GPS Unavailable', 'Could not obtain a GPS fix yet. Please try again outdoors or enter coordinates manually.');
+      }
     } catch (e) {
       console.error('Failed to detect GPS location:', e);
-      Alert.alert('Error', 'Failed to retrieve current location. Please type manually or retry.');
+      showAlert('Error', 'Failed to retrieve current location. Please type manually or retry.');
     } finally {
       setIsLoadingGPS(false);
     }
@@ -61,7 +77,7 @@ export default function SettingsView({
     const lng = parseFloat(lngInput);
 
     if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-      Alert.alert('Invalid Coordinates', 'Please enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+      showAlert('Invalid Coordinates', 'Please enter valid latitude (-90 to 90) and longitude (-180 to 180).');
       return;
     }
 
@@ -73,7 +89,7 @@ export default function SettingsView({
 
     await saveHomeLocation(newHome);
     onHomeLocationSaved(newHome);
-    Alert.alert('Success', 'Home Location saved successfully!');
+    showAlert('Success', 'Home Location saved successfully!');
   };
 
   // Clear Home Location
@@ -84,28 +100,24 @@ export default function SettingsView({
     if (onClearHomeLocation) {
       await onClearHomeLocation();
     }
-    Alert.alert('Home Reset', 'Home location and geofence state have been reset.');
+    showAlert('Home Reset', 'Home location and geofence state have been reset.');
   };
 
-  // Handle Local JSON Export
-  const handleExportData = async () => {
-    setIsExporting(true);
+  // Handle Readable Local Export ('pdf' | 'csv' | 'txt' | 'json')
+  const handleExportData = async (format = 'pdf') => {
+    setExportingFormat(format);
     try {
-      const res = await exportTripDataJSON();
+      const res = await exportTripDataReadable(format);
       if (!res.success) {
-        Alert.alert('Export Notice', res.message || 'No trip data available to export.');
-      } else {
-        if (Platform.OS === 'web') {
-          Alert.alert('Export Successful', `Exported ${res.count} trip(s) into JSON file.`);
-        } else {
-          Alert.alert('Export Ready', `Generated export JSON payload for ${res.count} trip(s).`);
-        }
+        showAlert('Export Notice', res.message || 'No trip data available to export.');
+      } else if (Platform.OS === 'web') {
+        showAlert('Export Successful', `Downloaded ${res.count} trip(s) as a readable ${res.format} file.`);
       }
     } catch (e) {
       console.error('Export failed:', e);
-      Alert.alert('Export Error', 'An error occurred while generating export payload.');
+      showAlert('Export Error', 'An error occurred while generating the export file.');
     } finally {
-      setIsExporting(false);
+      setExportingFormat(null);
     }
   };
 
@@ -166,14 +178,59 @@ export default function SettingsView({
           </View>
         </View>
 
+        <Text style={styles.exportCaption}>Export Trip History (Human-Readable)</Text>
+
         <TouchableOpacity 
-          style={styles.btnSecondary} 
-          onPress={handleExportData}
-          disabled={isExporting}
+          style={[styles.btnPrimary, { marginBottom: 8 }]} 
+          onPress={() => handleExportData('pdf')}
+          disabled={exportingFormat !== null}
           activeOpacity={0.7}
         >
-          <Download size={14} color="#3b82f6" />
-          <Text style={styles.btnSecondaryText}>{isExporting ? 'Exporting...' : 'Export Trip History (JSON)'}</Text>
+          <FileText size={14} color="#fff" />
+          <Text style={styles.btnPrimaryText}>
+            {exportingFormat === 'pdf'
+              ? 'Generating Report...'
+              : Platform.OS === 'web'
+                ? 'Export Readable Report (HTML)'
+                : 'Export Readable Report (PDF)'}
+          </Text>
+        </TouchableOpacity>
+
+        <View style={styles.exportSubRow}>
+          <TouchableOpacity 
+            style={[styles.btnSecondary, { flex: 1 }]} 
+            onPress={() => handleExportData('csv')}
+            disabled={exportingFormat !== null}
+            activeOpacity={0.7}
+          >
+            <Table size={14} color="#3b82f6" />
+            <Text style={styles.btnSecondaryText}>
+              {exportingFormat === 'csv' ? 'Exporting...' : 'Spreadsheet (CSV)'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity 
+            style={[styles.btnSecondary, { flex: 1 }]} 
+            onPress={() => handleExportData('txt')}
+            disabled={exportingFormat !== null}
+            activeOpacity={0.7}
+          >
+            <Download size={14} color="#3b82f6" />
+            <Text style={styles.btnSecondaryText}>
+              {exportingFormat === 'txt' ? 'Exporting...' : 'Text Log (TXT)'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        <TouchableOpacity 
+          style={styles.btnSubtle} 
+          onPress={() => handleExportData('json')}
+          disabled={exportingFormat !== null}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.btnSubtleText}>
+            {exportingFormat === 'json' ? 'Generating JSON Backup...' : 'Download Raw Data Backup (JSON)'}
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -307,7 +364,7 @@ export default function SettingsView({
           🚫 <Text style={styles.privacyHighlight}>Zero Server Uploads:</Text> Travel history is never sent to external servers, cloud databases, or third-party analytics SDKs.
         </Text>
         <Text style={styles.privacyItem}>
-          📥 <Text style={styles.privacyHighlight}>On-Device JSON Export:</Text> Export files are generated entirely on-device and shared via local system controls.
+          📥 <Text style={styles.privacyHighlight}>On-Device Readable Export:</Text> PDF/HTML reports, CSV spreadsheets, TXT logs, and JSON backups are generated entirely on-device and shared via local system controls.
         </Text>
       </View>
 
@@ -563,5 +620,27 @@ const styles = StyleSheet.create({
   privacyHighlight: {
     color: '#f8fafc',
     fontWeight: 'bold',
-  }
+  },
+  exportCaption: {
+    fontSize: 11,
+    fontWeight: 'bold',
+    color: '#94a3b8',
+    marginBottom: 8,
+    textTransform: 'uppercase',
+  },
+  exportSubRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 8,
+  },
+  btnSubtle: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 6,
+  },
+  btnSubtleText: {
+    color: '#64748b',
+    fontSize: 11,
+    fontWeight: '600',
+  },
 });

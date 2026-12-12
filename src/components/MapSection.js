@@ -15,6 +15,10 @@ if (Platform.OS !== 'web') {
   }
 }
 
+const isValidCoord = (pt) => (
+  Boolean(pt && typeof pt.lat === 'number' && !isNaN(pt.lat) && typeof pt.lng === 'number' && !isNaN(pt.lng))
+);
+
 export default function MapSection({
   homeLocation,
   currentLocation,
@@ -26,6 +30,10 @@ export default function MapSection({
   followMarker = true
 }) {
   const mapRef = useRef(null);
+  const safeHomeLocation = isValidCoord(homeLocation) ? homeLocation : null;
+  const safeCurrentLocation = isValidCoord(currentLocation) ? currentLocation : null;
+  const safeRoutePoints = Array.isArray(routePoints) ? routePoints.filter(isValidCoord) : [];
+  const safeStops = Array.isArray(stops) ? stops.filter(isValidCoord) : [];
 
   // Web Leaflet map states
   const mapContainerId = useRef(`map_${Math.floor(Math.random() * 1000000)}`).current;
@@ -38,27 +46,31 @@ export default function MapSection({
   // Auto-center map on location changes or replay follow marker (Native only)
   useEffect(() => {
     if (Platform.OS !== 'web' && MapView && mapRef.current) {
-      if (replayMode && routePoints.length > 0 && followMarker) {
-        const idx = Math.min(replayCurrentIndex, routePoints.length - 1);
-        const target = routePoints[idx];
-        if (target && typeof target.lat === 'number' && typeof target.lng === 'number') {
-          mapRef.current.animateToRegion({
-            latitude: target.lat,
-            longitude: target.lng,
-            latitudeDelta: 0.008,
-            longitudeDelta: 0.008,
-          }, 300);
+      try {
+        if (replayMode && safeRoutePoints.length > 0 && followMarker) {
+          const idx = Math.max(0, Math.min(replayCurrentIndex, safeRoutePoints.length - 1));
+          const target = safeRoutePoints[idx];
+          if (isValidCoord(target)) {
+            mapRef.current.animateToRegion({
+              latitude: target.lat,
+              longitude: target.lng,
+              latitudeDelta: 0.008,
+              longitudeDelta: 0.008,
+            }, 300);
+          }
+        } else if (!replayMode) {
+          const target = safeCurrentLocation || safeHomeLocation;
+          if (isValidCoord(target)) {
+            mapRef.current.animateToRegion({
+              latitude: target.lat,
+              longitude: target.lng,
+              latitudeDelta: 0.01,
+              longitudeDelta: 0.01,
+            }, 1000);
+          }
         }
-      } else if (!replayMode) {
-        const target = currentLocation || homeLocation;
-        if (target && typeof target.lat === 'number' && typeof target.lng === 'number') {
-          mapRef.current.animateToRegion({
-            latitude: target.lat,
-            longitude: target.lng,
-            latitudeDelta: 0.01,
-            longitudeDelta: 0.01,
-          }, 1000);
-        }
+      } catch (e) {
+        console.warn('Map animateToRegion notice:', e);
       }
     }
   }, [currentLocation, homeLocation, replayMode, replayCurrentIndex, followMarker, routePoints]);
@@ -142,20 +154,20 @@ export default function MapSection({
       const fitPoints = [];
 
       // Add Home Location (Green Pin)
-      if (homeLocation) {
-        fitPoints.push([homeLocation.lat, homeLocation.lng]);
+      if (safeHomeLocation) {
+        fitPoints.push([safeHomeLocation.lat, safeHomeLocation.lng]);
         const homeIcon = L.divIcon({
           html: `<div style="background-color: #10b981; border: 2px solid #0f172a; border-radius: 50%; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.5);">H</div>`,
           className: 'leaflet-custom-home',
           iconSize: [22, 22]
         });
-        L.marker([homeLocation.lat, homeLocation.lng], { icon: homeIcon })
-          .bindPopup(`<b>Home Location</b><br/>${homeLocation.name || 'Saved Home'}`)
+        L.marker([safeHomeLocation.lat, safeHomeLocation.lng], { icon: homeIcon })
+          .bindPopup(`<b>Home Location</b><br/>${safeHomeLocation.name || 'Saved Home'}`)
           .addTo(markerGroup);
       }
 
       // Add Stops (Blue Pins)
-      stops.forEach(stop => {
+      safeStops.forEach(stop => {
         fitPoints.push([stop.lat, stop.lng]);
         const stopIcon = L.divIcon({
           html: `<div style="background-color: #3b82f6; border: 2px solid #0f172a; border-radius: 50%; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 9px; box-shadow: 0 2px 4px rgba(0,0,0,0.5);">S</div>`,
@@ -163,14 +175,14 @@ export default function MapSection({
           iconSize: [20, 20]
         });
         L.marker([stop.lat, stop.lng], { icon: stopIcon })
-          .bindPopup(`<b>${stop.placeName}</b><br/>Duration: ${stop.durationMinutes} mins<br/>Type: ${stop.placeType}`)
+          .bindPopup(`<b>${stop.placeName || 'Stop'}</b><br/>Duration: ${stop.durationMinutes || 0} mins<br/>Type: ${stop.placeType || 'general'}`)
           .addTo(markerGroup);
       });
 
       // Add Start & Finish Markers in Replay Mode
-      if (replayMode && routePoints.length > 0) {
-        const startPt = routePoints[0];
-        const finishPt = routePoints[routePoints.length - 1];
+      if (replayMode && safeRoutePoints.length > 0) {
+        const startPt = safeRoutePoints[0];
+        const finishPt = safeRoutePoints[safeRoutePoints.length - 1];
 
         fitPoints.push([startPt.lat, startPt.lng]);
         const startIcon = L.divIcon({
@@ -182,7 +194,7 @@ export default function MapSection({
           .bindPopup('<b>Start Position</b>')
           .addTo(markerGroup);
 
-        if (routePoints.length > 1) {
+        if (safeRoutePoints.length > 1) {
           fitPoints.push([finishPt.lat, finishPt.lng]);
           const finishIcon = L.divIcon({
             html: `<div style="background-color: #ef4444; border: 2px solid #ffffff; border-radius: 50%; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 9px;">B</div>`,
@@ -196,11 +208,11 @@ export default function MapSection({
       }
 
       // Add Replay Moving Marker
-      if (replayMode && routePoints.length > 0) {
-        const idx = Math.min(replayCurrentIndex, routePoints.length - 1);
-        const activePt = routePoints[idx];
+      if (replayMode && safeRoutePoints.length > 0) {
+        const idx = Math.max(0, Math.min(replayCurrentIndex, safeRoutePoints.length - 1));
+        const activePt = safeRoutePoints[idx];
 
-        if (activePt && typeof activePt.lat === 'number' && typeof activePt.lng === 'number') {
+        if (isValidCoord(activePt)) {
           const activeIcon = L.divIcon({
             html: `<div class="custom-replay-dot" style="background-color: #06b6d4; border: 2.5px solid #ffffff; border-radius: 50%; width: 18px; height: 18px; box-shadow: 0 0 10px #06b6d4;"></div>`,
             className: 'leaflet-custom-replay',
@@ -208,7 +220,9 @@ export default function MapSection({
             iconAnchor: [9, 9]
           });
 
-          const speedLabel = activePt.speed ? `${activePt.speed.toFixed(1)} km/h` : '0 km/h';
+          const speedLabel = typeof activePt.speed === 'number' && !isNaN(activePt.speed)
+            ? `${activePt.speed.toFixed(1)} km/h`
+            : '0 km/h';
           L.marker([activePt.lat, activePt.lng], { icon: activeIcon })
             .bindPopup(`<b>Replay Marker</b><br/>Speed: ${speedLabel}`)
             .addTo(markerGroup);
@@ -220,15 +234,15 @@ export default function MapSection({
       }
 
       // Add Current Live Location (Red Pulse Pin)
-      if (!replayMode && currentLocation) {
-        fitPoints.push([currentLocation.lat, currentLocation.lng]);
+      if (!replayMode && safeCurrentLocation) {
+        fitPoints.push([safeCurrentLocation.lat, safeCurrentLocation.lng]);
         const liveIcon = L.divIcon({
           html: `<div class="custom-live-dot" style="background-color: #ef4444; border: 2px solid #ffffff; border-radius: 50%; width: 14px; height: 14px;"></div>`,
           className: 'leaflet-custom-live',
           iconSize: [14, 14],
           iconAnchor: [7, 7]
         });
-        L.marker([currentLocation.lat, currentLocation.lng], { icon: liveIcon })
+        L.marker([safeCurrentLocation.lat, safeCurrentLocation.lng], { icon: liveIcon })
           .bindPopup('<b>Current Location</b>')
           .addTo(markerGroup);
       }
@@ -243,8 +257,8 @@ export default function MapSection({
         polylineProgressRef.current = null;
       }
 
-      if (routePoints.length > 1) {
-        const fullCoords = routePoints.map(p => {
+      if (safeRoutePoints.length > 1) {
+        const fullCoords = safeRoutePoints.map(p => {
           fitPoints.push([p.lat, p.lng]);
           return [p.lat, p.lng];
         });
@@ -260,7 +274,7 @@ export default function MapSection({
 
         // 2. Traveled active progress polyline
         if (replayMode) {
-          const progressCoords = routePoints.slice(0, Math.min(replayCurrentIndex + 1, routePoints.length)).map(p => [p.lat, p.lng]);
+          const progressCoords = safeRoutePoints.slice(0, Math.min(replayCurrentIndex + 1, safeRoutePoints.length)).map(p => [p.lat, p.lng]);
           if (progressCoords.length > 1) {
             polylineProgressRef.current = L.polyline(progressCoords, {
               color: '#06b6d4',
@@ -281,8 +295,8 @@ export default function MapSection({
         const bounds = L.latLngBounds(fitPoints);
         map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
       } else {
-        const initialLat = currentLocation?.lat || homeLocation?.lat || 12.9716;
-        const initialLng = currentLocation?.lng || homeLocation?.lng || 77.5946;
+        const initialLat = (replayMode ? safeRoutePoints[0]?.lat : null) || safeCurrentLocation?.lat || safeHomeLocation?.lat || 12.9716;
+        const initialLng = (replayMode ? safeRoutePoints[0]?.lng : null) || safeCurrentLocation?.lng || safeHomeLocation?.lng || 77.5946;
         map.setView([initialLat, initialLng], 14);
       }
 
@@ -312,11 +326,23 @@ export default function MapSection({
 
   if (Platform.OS !== 'web' && MapView) {
     // NATIVE GOOGLE MAPS
-    const initialRegion = currentLocation || homeLocation || { lat: 12.9716, lng: 77.5946 };
-    const polylineCoords = routePoints.map(p => ({
+    const initialRegion = (replayMode && safeRoutePoints.length > 0 ? safeRoutePoints[0] : null)
+      || safeCurrentLocation
+      || safeHomeLocation
+      || { lat: 12.9716, lng: 77.5946 };
+
+    const polylineCoords = safeRoutePoints.map(p => ({
       latitude: p.lat,
       longitude: p.lng
     }));
+
+    const safeReplayIdx = safeRoutePoints.length > 0
+      ? Math.max(0, Math.min(replayCurrentIndex, safeRoutePoints.length - 1))
+      : 0;
+    const activeReplayPoint = safeRoutePoints[safeReplayIdx] || null;
+    const progressPolylineCoords = replayMode && polylineCoords.length > 1
+      ? polylineCoords.slice(0, safeReplayIdx + 1)
+      : [];
 
     return (
       <View style={styles.container}>
@@ -331,9 +357,9 @@ export default function MapSection({
           }}
           userInterfaceStyle="dark"
         >
-          {homeLocation && (
+          {safeHomeLocation && (
             <Marker
-              coordinate={{ latitude: homeLocation.lat, longitude: homeLocation.lng }}
+              coordinate={{ latitude: safeHomeLocation.lat, longitude: safeHomeLocation.lng }}
               title="Home"
               description="Your saved home location"
             >
@@ -343,12 +369,12 @@ export default function MapSection({
             </Marker>
           )}
 
-          {stops.map((stop, idx) => (
+          {safeStops.map((stop, idx) => (
             <Marker
               key={stop.id || idx}
               coordinate={{ latitude: stop.lat, longitude: stop.lng }}
-              title={stop.placeName}
-              description={`Spent: ${stop.durationMinutes} mins`}
+              title={stop.placeName || 'Stop'}
+              description={`Spent: ${stop.durationMinutes || 0} mins`}
             >
               <View style={[styles.markerContainer, styles.stopMarker]}>
                 <MapPin size={16} color="#fff" />
@@ -357,10 +383,10 @@ export default function MapSection({
           ))}
 
           {/* Replay Start & Finish Markers */}
-          {replayMode && routePoints.length > 0 && (
+          {replayMode && safeRoutePoints.length > 0 && (
             <>
               <Marker
-                coordinate={{ latitude: routePoints[0].lat, longitude: routePoints[0].lng }}
+                coordinate={{ latitude: safeRoutePoints[0].lat, longitude: safeRoutePoints[0].lng }}
                 title="Start Position"
               >
                 <View style={[styles.markerContainer, styles.startMarker]}>
@@ -368,11 +394,11 @@ export default function MapSection({
                 </View>
               </Marker>
 
-              {routePoints.length > 1 && (
+              {safeRoutePoints.length > 1 && (
                 <Marker
                   coordinate={{
-                    latitude: routePoints[routePoints.length - 1].lat,
-                    longitude: routePoints[routePoints.length - 1].lng
+                    latitude: safeRoutePoints[safeRoutePoints.length - 1].lat,
+                    longitude: safeRoutePoints[safeRoutePoints.length - 1].lng
                   }}
                   title="Finish Position"
                 >
@@ -383,14 +409,14 @@ export default function MapSection({
               )}
 
               {/* Animated Replay Moving Marker */}
-              {routePoints[replayCurrentIndex] && (
+              {activeReplayPoint && (
                 <Marker
                   coordinate={{
-                    latitude: routePoints[replayCurrentIndex].lat,
-                    longitude: routePoints[replayCurrentIndex].lng
+                    latitude: activeReplayPoint.lat,
+                    longitude: activeReplayPoint.lng
                   }}
                   title="Replay Position"
-                  description={routePoints[replayCurrentIndex].speed ? `${routePoints[replayCurrentIndex].speed.toFixed(1)} km/h` : '0 km/h'}
+                  description={typeof activeReplayPoint.speed === 'number' && !isNaN(activeReplayPoint.speed) ? `${activeReplayPoint.speed.toFixed(1)} km/h` : '0 km/h'}
                 >
                   <View style={styles.replayMarkerOuter}>
                     <View style={styles.replayMarkerInner} />
@@ -400,9 +426,9 @@ export default function MapSection({
             </>
           )}
 
-          {!replayMode && currentLocation && (
+          {!replayMode && safeCurrentLocation && (
             <Marker
-              coordinate={{ latitude: currentLocation.lat, longitude: currentLocation.lng }}
+              coordinate={{ latitude: safeCurrentLocation.lat, longitude: safeCurrentLocation.lng }}
               title="You Are Here"
             >
               <View style={styles.liveMarkerOuter}>
@@ -420,10 +446,10 @@ export default function MapSection({
             />
           )}
 
-          {/* Active Replay Traveled Polyline */}
-          {replayMode && polylineCoords.length > 1 && (
+          {/* Active Replay Traveled Polyline (must have >= 2 coordinates) */}
+          {progressPolylineCoords.length > 1 && (
             <Polyline
-              coordinates={polylineCoords.slice(0, Math.min(replayCurrentIndex + 1, polylineCoords.length))}
+              coordinates={progressPolylineCoords}
               strokeColor="#06b6d4"
               strokeWidth={6}
             />

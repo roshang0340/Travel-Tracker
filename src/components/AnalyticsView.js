@@ -54,10 +54,15 @@ function getWindingRoadPoint(t) {
  * Renders actual recorded route points on a clean SVG grid.
  */
 function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking }) {
+  const isCoord = (c) => Boolean(c && typeof c.lat === 'number' && !isNaN(c.lat) && typeof c.lng === 'number' && !isNaN(c.lng));
+  const safeHome = isCoord(homeLocation) ? homeLocation : null;
+  const safeStops = Array.isArray(stops) ? stops.filter(isCoord) : [];
+  const safePoints = Array.isArray(routePoints) ? routePoints.filter(isCoord) : [];
+
   const allCoords = [];
-  if (homeLocation) allCoords.push({ lat: homeLocation.lat, lng: homeLocation.lng });
-  stops.forEach(s => allCoords.push({ lat: s.lat, lng: s.lng }));
-  routePoints.forEach(r => allCoords.push({ lat: r.lat, lng: r.lng }));
+  if (safeHome) allCoords.push({ lat: safeHome.lat, lng: safeHome.lng });
+  safeStops.forEach(s => allCoords.push({ lat: s.lat, lng: s.lng }));
+  safePoints.forEach(r => allCoords.push({ lat: r.lat, lng: r.lng }));
 
   if (allCoords.length === 0) {
     return (
@@ -110,7 +115,7 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
   };
 
   let pathD = '';
-  routePoints.forEach((p, idx) => {
+  safePoints.forEach((p, idx) => {
     const { x, y } = getXY(p.lat, p.lng);
     if (idx === 0) {
       pathD += `M ${x} ${y}`;
@@ -119,10 +124,10 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
     }
   });
 
-  const homeXY = homeLocation ? getXY(homeLocation.lat, homeLocation.lng) : null;
-  const liveXY = isTracking && routePoints.length > 0 ? getXY(routePoints[routePoints.length - 1].lat, routePoints[routePoints.length - 1].lng) : null;
+  const homeXY = safeHome ? getXY(safeHome.lat, safeHome.lng) : null;
+  const liveXY = isTracking && safePoints.length > 0 ? getXY(safePoints[safePoints.length - 1].lat, safePoints[safePoints.length - 1].lng) : null;
 
-  const startPt = routePoints.length > 0 ? routePoints[0] : null;
+  const startPt = safePoints.length > 0 ? safePoints[0] : null;
   const startXY = startPt ? getXY(startPt.lat, startPt.lng) : null;
 
   return (
@@ -205,11 +210,11 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
         )}
 
         {startXY && (
-          <g>
+          <G>
             <Circle cx={startXY.x} cy={startXY.y} r={9} fill="rgba(37, 99, 235, 0.25)" />
             <Circle cx={startXY.x} cy={startXY.y} r={4.5} fill="#ffffff" stroke="#2563eb" strokeWidth="2" />
             
-            <g transform={`translate(${startXY.x - 25}, ${startXY.y - 24})`}>
+            <G transform={`translate(${startXY.x - 25}, ${startXY.y - 24})`}>
               <Rect width={50} height={16} rx={3} fill="#0f172a" stroke="#ffffff" strokeWidth="1" opacity={0.95} />
               <SvgText
                 x={25}
@@ -221,14 +226,14 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
               >
                 Start
               </SvgText>
-            </g>
-          </g>
+            </G>
+          </G>
         )}
 
         {homeXY && (
-          <g>
+          <G>
             <Circle cx={homeXY.x} cy={homeXY.y} r={3} fill="#0f172a" />
-            <g transform={`translate(${homeXY.x}, ${homeXY.y})`}>
+            <G transform={`translate(${homeXY.x}, ${homeXY.y})`}>
               <Path
                 d="M 0,0 C -4,-6 -7,-9 -7,-14 C -7,-18 -4,-21 0,-21 C 4,-21 7,-18 7,-14 C 7,-9 4,-6 0,0 Z"
                 fill="#10b981"
@@ -236,9 +241,9 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
                 strokeWidth={1}
               />
               <Circle cx={0} cy={-14} r={2.5} fill="#ffffff" />
-            </g>
+            </G>
             
-            <g transform={`translate(${homeXY.x - 35}, ${homeXY.y + 6})`}>
+            <G transform={`translate(${homeXY.x - 35}, ${homeXY.y + 6})`}>
               <Rect width={70} height={18} rx={4} fill="#0f172a" stroke="#10b981" strokeWidth="1.2" opacity={0.95} />
               <SvgText
                 x={35}
@@ -250,11 +255,11 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
               >
                 Home
               </SvgText>
-            </g>
-          </g>
+            </G>
+          </G>
         )}
 
-        {stops.map((stop, index) => {
+        {safeStops.map((stop, index) => {
           const { x, y } = getXY(stop.lat, stop.lng);
           const displayName = stop.placeName || 'Stop';
           const shortName = displayName.length > 15 ? displayName.substring(0, 13) + '..' : displayName;
@@ -262,10 +267,10 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
           const textWidth = Math.max(80, labelText.length * 5.2 + 8);
 
           return (
-            <g key={stop.id || index}>
+            <G key={stop.id || index}>
               <Circle cx={x} cy={y} r={3} fill="#0f172a" />
               
-              <g transform={`translate(${x}, ${y})`}>
+              <G transform={`translate(${x}, ${y})`}>
                 <Path
                   d="M 0,0 C -4,-6 -7,-9 -7,-14 C -7,-18 -4,-21 0,-21 C 4,-21 7,-18 7,-14 C 7,-9 4,-6 0,0 Z"
                   fill="#2563eb"
@@ -273,9 +278,9 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
                   strokeWidth={1}
                 />
                 <Circle cx={0} cy={-14} r={2.5} fill="#ffffff" />
-              </g>
+              </G>
 
-              <g transform={`translate(${x + 10}, ${y - 18})`}>
+              <G transform={`translate(${x + 10}, ${y - 18})`}>
                 <Rect
                   width={textWidth}
                   height={18}
@@ -295,24 +300,33 @@ function RouteTraceView({ homeLocation, stops = [], routePoints = [], isTracking
                 >
                   {labelText}
                 </SvgText>
-              </g>
-            </g>
+              </G>
+            </G>
           );
         })}
 
         {liveXY && (
-          <g>
+          <G>
             <Circle cx={liveXY.x} cy={liveXY.y} r={12} fill="rgba(239, 68, 68, 0.3)" />
             <Circle cx={liveXY.x} cy={liveXY.y} r={4.5} fill="#ef4444" stroke="#ffffff" strokeWidth="1.2" />
-          </g>
+          </G>
         )}
       </Svg>
     </View>
   );
 }
 
-export default function AnalyticsView({ trip, stops = [], routePoints = [], isTracking, allTrips = [] }) {
-  const [dashboardViewMode, setDashboardViewMode] = useState('dashboard'); // 'trip' | 'dashboard'
+export default function AnalyticsView({
+  trip,
+  stops = [],
+  routePoints = [],
+  isTracking,
+  allTrips = [],
+  embedded = false,
+  initialViewMode
+}) {
+  const defaultMode = initialViewMode || (allTrips && allTrips.length > 0 ? 'dashboard' : 'trip');
+  const [dashboardViewMode, setDashboardViewMode] = useState(defaultMode); // 'trip' | 'dashboard'
 
   // Memoize deterministic local travel insights calculation
   const insights = useMemo(() => calculateAllInsights(allTrips, stops), [allTrips, stops]);
@@ -367,6 +381,79 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
     return calculateAllGoalsProgress(userGoals, allTrips);
   }, [userGoals, allTrips]);
 
+  // ============================================================================
+  // ALL-TIME OVERALL TRAVEL DASHBOARD CALCULATIONS (MEMOIZED BEFORE EARLY RETURN)
+  // ============================================================================
+  const allTimeMetrics = useMemo(() => {
+    const safeTrips = Array.isArray(allTrips) ? allTrips : [];
+    const safePoints = Array.isArray(routePoints) ? routePoints : [];
+    const totalTripsCount = safeTrips.length;
+    const overallDistanceKm = safeTrips.reduce((sum, t) => sum + (t.totalDistance || 0), 0);
+    
+    const overallTravelTimeMins = safeTrips.reduce((sum, t) => {
+      if (!t.startTime) return sum;
+      const end = t.endTime || Date.now();
+      return sum + Math.max(0, (end - t.startTime) / 60000);
+    }, 0);
+
+    const avgTripDistanceKm = totalTripsCount > 0 ? overallDistanceKm / totalTripsCount : 0;
+    const avgTripDurationMins = totalTripsCount > 0 ? overallTravelTimeMins / totalTripsCount : 0;
+    const overallAvgSpeedKmH = overallTravelTimeMins > 0 ? overallDistanceKm / (overallTravelTimeMins / 60) : 0;
+
+    // Max Speed Recorded across current routePoints and stored trip metadata (stack-safe reduce)
+    const maxSpeedFromCurrent = safePoints.reduce((max, p) => {
+      const s = typeof p?.speed === 'number' && !isNaN(p.speed) ? p.speed : 0;
+      return s > max ? s : max;
+    }, 0);
+    const maxSpeedFromTrips = safeTrips.reduce((max, t) => {
+      const s = typeof t?.maxSpeed === 'number' && !isNaN(t.maxSpeed) ? t.maxSpeed : 0;
+      return s > max ? s : max;
+    }, 0);
+    const overallMaxSpeedKmH = Math.max(maxSpeedFromCurrent, maxSpeedFromTrips, overallAvgSpeedKmH);
+
+    // Stop Statistics Across All Trips
+    const overallStopsCount = safeTrips.reduce((sum, t) => sum + (t.stopsCount || 0), 0);
+
+    // Travel Mode Analysis Breakdown (WALKING, CYCLING, VEHICLE)
+    const modeStats = {
+      WALKING: { count: 0, distanceKm: 0, durationMins: 0 },
+      CYCLING: { count: 0, distanceKm: 0, durationMins: 0 },
+      VEHICLE: { count: 0, distanceKm: 0, durationMins: 0 }
+    };
+
+    safeTrips.forEach(t => {
+      let mode = t.travelMode;
+      if (!mode || mode === 'UNKNOWN') {
+        const dist = t.totalDistance || 0;
+        const end = t.endTime || Date.now();
+        const durHours = (end - t.startTime) / 3600000;
+        const avg = durHours > 0 ? dist / durHours : 0;
+        if (avg <= 7) mode = 'WALKING';
+        else if (avg <= 25) mode = 'CYCLING';
+        else mode = 'VEHICLE';
+      }
+
+      if (modeStats[mode]) {
+        modeStats[mode].count += 1;
+        modeStats[mode].distanceKm += t.totalDistance || 0;
+        const end = t.endTime || Date.now();
+        modeStats[mode].durationMins += Math.max(0, (end - t.startTime) / 60000);
+      }
+    });
+
+    return {
+      totalTripsCount,
+      overallDistanceKm,
+      overallTravelTimeMins,
+      avgTripDistanceKm,
+      avgTripDurationMins,
+      overallAvgSpeedKmH,
+      overallMaxSpeedKmH,
+      overallStopsCount,
+      modeStats
+    };
+  }, [allTrips, routePoints]);
+
   const handleCreateGoal = async () => {
     const valRes = validateGoalInput(goalType, goalTargetInput, goalPeriod);
     if (!valRes.isValid) {
@@ -411,70 +498,6 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
     );
   }
 
-  // ============================================================================
-  // ALL-TIME OVERALL TRAVEL DASHBOARD CALCULATIONS (MEMOIZED)
-  // ============================================================================
-  const allTimeMetrics = useMemo(() => {
-    const totalTripsCount = allTrips.length;
-    const overallDistanceKm = allTrips.reduce((sum, t) => sum + (t.totalDistance || 0), 0);
-    
-    const overallTravelTimeMins = allTrips.reduce((sum, t) => {
-      if (!t.startTime) return sum;
-      const end = t.endTime || Date.now();
-      return sum + Math.max(0, (end - t.startTime) / 60000);
-    }, 0);
-
-    const avgTripDistanceKm = totalTripsCount > 0 ? overallDistanceKm / totalTripsCount : 0;
-    const avgTripDurationMins = totalTripsCount > 0 ? overallTravelTimeMins / totalTripsCount : 0;
-    const overallAvgSpeedKmH = overallTravelTimeMins > 0 ? overallDistanceKm / (overallTravelTimeMins / 60) : 0;
-
-    // Max Speed Recorded across current routePoints and stored trip metadata
-    const maxSpeedFromCurrent = routePoints.length > 0 ? Math.max(...routePoints.map(p => p.speed || 0), 0) : 0;
-    const overallMaxSpeedKmH = Math.max(maxSpeedFromCurrent, ...allTrips.map(t => t.maxSpeed || 0), overallAvgSpeedKmH);
-
-    // Stop Statistics Across All Trips
-    const overallStopsCount = allTrips.reduce((sum, t) => sum + (t.stopsCount || 0), 0);
-
-    // Travel Mode Analysis Breakdown (WALKING, CYCLING, VEHICLE)
-    const modeStats = {
-      WALKING: { count: 0, distanceKm: 0, durationMins: 0 },
-      CYCLING: { count: 0, distanceKm: 0, durationMins: 0 },
-      VEHICLE: { count: 0, distanceKm: 0, durationMins: 0 }
-    };
-
-    allTrips.forEach(t => {
-      let mode = t.travelMode;
-      if (!mode || mode === 'UNKNOWN') {
-        const dist = t.totalDistance || 0;
-        const end = t.endTime || Date.now();
-        const durHours = (end - t.startTime) / 3600000;
-        const avg = durHours > 0 ? dist / durHours : 0;
-        if (avg <= 7) mode = 'WALKING';
-        else if (avg <= 25) mode = 'CYCLING';
-        else mode = 'VEHICLE';
-      }
-
-      if (modeStats[mode]) {
-        modeStats[mode].count += 1;
-        modeStats[mode].distanceKm += t.totalDistance || 0;
-        const end = t.endTime || Date.now();
-        modeStats[mode].durationMins += Math.max(0, (end - t.startTime) / 60000);
-      }
-    });
-
-    return {
-      totalTripsCount,
-      overallDistanceKm,
-      overallTravelTimeMins,
-      avgTripDistanceKm,
-      avgTripDurationMins,
-      overallAvgSpeedKmH,
-      overallMaxSpeedKmH,
-      overallStopsCount,
-      modeStats
-    };
-  }, [allTrips, routePoints]);
-
   const {
     totalTripsCount,
     overallDistanceKm,
@@ -503,8 +526,10 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
   );
   let maxSpeedKmH = 0;
   if (routePoints && routePoints.length > 0) {
-    const speeds = routePoints.map(p => p.speed || 0);
-    maxSpeedKmH = Math.max(...speeds, 0);
+    maxSpeedKmH = routePoints.reduce((max, p) => {
+      const s = typeof p?.speed === 'number' && !isNaN(p.speed) ? p.speed : 0;
+      return s > max ? s : max;
+    }, 0);
   }
   const stopsCount = stops.length;
   const totalStopDurationMinutes = stops.reduce((sum, s) => sum + (s.durationMinutes || 0), 0);
@@ -530,7 +555,7 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
     const paddingRight = 10;
     const chartWidth = svgWidth - paddingLeft - paddingRight;
 
-    const maxDuration = Math.max(...stops.map(s => s.durationMinutes || 0), 1);
+    const maxDuration = stops.reduce((max, s) => Math.max(max, s.durationMinutes || 0), 1);
     const barWidth = Math.min(30, (chartWidth / stops.length) * 0.6);
     const spacing = (chartWidth - barWidth * stops.length) / (stops.length + 1);
 
@@ -558,7 +583,7 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
             const displayName = name.length > 6 ? name.substring(0, 5) + '..' : name;
 
             return (
-              <g key={stop.id || index}>
+              <G key={stop.id || index}>
                 <Rect
                   x={x}
                   y={y}
@@ -586,7 +611,7 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
                 >
                   {displayName}
                 </SvgText>
-              </g>
+              </G>
             );
           })}
         </Svg>
@@ -787,8 +812,13 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
 
   timelineEvents.sort((a, b) => a.time - b.time);
 
+  const Wrapper = embedded ? View : ScrollView;
+  const wrapperProps = embedded
+    ? { style: styles.embeddedContainer }
+    : { style: styles.container, showsVerticalScrollIndicator: false };
+
   return (
-    <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
+    <Wrapper {...wrapperProps}>
       <View style={styles.header}>
         <Text style={styles.title}>Travel Intelligence Dashboard</Text>
         <Text style={styles.subtitle}>
@@ -1243,13 +1273,17 @@ export default function AnalyticsView({ trip, stops = [], routePoints = [], isTr
           </View>
         </>
       )}
-    </ScrollView>
+    </Wrapper>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: '#0f172a',
+    padding: 16,
+  },
+  embeddedContainer: {
     backgroundColor: '#0f172a',
     padding: 16,
   },

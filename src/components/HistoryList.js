@@ -1,12 +1,68 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, FlatList, TouchableOpacity, Alert, Platform, ScrollView } from 'react-native';
-import { Calendar, Trash2, ArrowLeft, ChevronRight, MapPin, Clock, AlertCircle, ArrowLeftRight, Gauge, Zap, TrendingUp, CheckCircle, X, Layers } from 'lucide-react-native';
+import { StyleSheet, Text, View, FlatList, TouchableOpacity, Alert, Platform, ScrollView, ActivityIndicator } from 'react-native';
+import { Calendar, Trash2, ArrowLeft, ChevronRight, AlertCircle, ArrowLeftRight, TrendingUp, CheckCircle, X } from 'lucide-react-native';
 import { getStopsForTrip, getRoutePointsForTrip, deleteTrip } from '../utils/db';
 import { formatDate, formatTime, formatDistance, formatDuration } from '../utils/format';
 import { validateTripReport, compareTwoTrips } from '../utils/comparison';
 import MapSection from './MapSection';
 import AnalyticsView from './AnalyticsView';
 import TripReplayControls from './TripReplayControls';
+
+/**
+ * Local ErrorBoundary so a render issue inside Trip Details or Comparison
+ * never blanks out the screen and always offers a Back button.
+ */
+class TripErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMessage: error?.message || 'Unable to render this trip view.' };
+  }
+
+  componentDidCatch(error) {
+    console.error('TripErrorBoundary caught error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={styles.detailContainer}>
+          <View style={styles.detailHeader}>
+            <TouchableOpacity
+              style={styles.backButton}
+              onPress={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                if (this.props.onReset) this.props.onReset();
+              }}
+              activeOpacity={0.7}
+            >
+              <ArrowLeft size={20} color="#3b82f6" />
+              <Text style={styles.backButtonText}>Back to History</Text>
+            </TouchableOpacity>
+            <Text style={styles.detailTitle}>Trip Error</Text>
+          </View>
+          <View style={styles.emptyContainer}>
+            <AlertCircle size={48} color="#f59e0b" style={styles.emptyIcon} />
+            <Text style={styles.emptyTitle}>Could Not Display Trip</Text>
+            <Text style={styles.emptySubtitle}>{this.state.errorMessage}</Text>
+          </View>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function showPlatformAlert(title, message) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.alert(`${title}: ${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}
 
 export default function HistoryList({ pastTrips = [], onTripDeleted }) {
   const [selectedTrip, setSelectedTrip] = useState(null);
@@ -34,13 +90,14 @@ export default function HistoryList({ pastTrips = [], onTripDeleted }) {
     try {
       const stops = await getStopsForTrip(trip.id);
       const points = await getRoutePointsForTrip(trip.id);
-      setSelectedStops(stops);
-      setSelectedPoints(points);
+      setSelectedStops(Array.isArray(stops) ? stops : []);
+      setSelectedPoints(Array.isArray(points) ? points : []);
       setSelectedTrip(trip);
       setReplayIndex(0);
       setIsPlayingReplay(false);
     } catch (e) {
       console.error('Failed to load details for trip:', e);
+      showPlatformAlert('Error', 'Failed to load trip details.');
     } finally {
       setIsLoadingDetails(false);
     }
@@ -61,11 +118,17 @@ export default function HistoryList({ pastTrips = [], onTripDeleted }) {
         const pointsB = await getRoutePointsForTrip(trip.id);
 
         const res = compareTwoTrips(comparisonTripA, trip, stopsA, stopsB, pointsA, pointsB);
+        if (!res || !res.isValid) {
+          showPlatformAlert('Comparison Unavailable', res?.reason || 'Could not compare these two trips.');
+          setComparisonTripB(null);
+          return;
+        }
         setComparisonResult(res);
         setIsComparing(true);
       } catch (e) {
         console.error('Failed to compare trips:', e);
-        Alert.alert('Error', 'Failed to generate comparison data.');
+        showPlatformAlert('Error', 'Failed to generate comparison data.');
+        setComparisonTripB(null);
       } finally {
         setIsLoadingComparison(false);
       }
@@ -169,77 +232,165 @@ export default function HistoryList({ pastTrips = [], onTripDeleted }) {
   };
 
   // If comparing two trips, render Side-by-Side Comparison View
-  if (isComparing && comparisonResult) {
-    const { tripA, tripB, summary, metrics } = comparisonResult;
+  if (isComparing && comparisonResult && comparisonResult.isValid) {
+    const { reportA, reportB, metrics } = comparisonResult;
+    const summaryText = `${metrics.distance.highlight} (${metrics.distance.diffStr}) • ${metrics.duration.highlight} (${metrics.duration.diffStr})`;
+
+    const getHighlightWinner = (highlightText) => {
+      if (!highlightText) return 'EQUAL';
+      if (highlightText.startsWith('Trip A')) return 'TRIP_A';
+      if (highlightText.startsWith('Trip B')) return 'TRIP_B';
+      return 'EQUAL';
+    };
+
+    const comparisonRows = [
+      {
+        label: 'Total Distance',
+        formattedA: metrics.distance.valA,
+        formattedB: metrics.distance.valB,
+        formattedDiff: metrics.distance.diffStr,
+        winner: getHighlightWinner(metrics.distance.highlight),
+        note: metrics.distance.highlight,
+      },
+      {
+        label: 'Trip Duration',
+        formattedA: metrics.duration.valA,
+        formattedB: metrics.duration.valB,
+        formattedDiff: metrics.duration.diffStr,
+        winner: getHighlightWinner(metrics.duration.highlight),
+        note: metrics.duration.highlight,
+      },
+      {
+        label: 'Average Speed',
+        formattedA: metrics.avgSpeed.valA,
+        formattedB: metrics.avgSpeed.valB,
+        formattedDiff: metrics.avgSpeed.diffStr,
+        winner: getHighlightWinner(metrics.avgSpeed.highlight),
+        note: metrics.avgSpeed.highlight,
+      },
+      {
+        label: 'Max Speed',
+        formattedA: metrics.maxSpeed.valA,
+        formattedB: metrics.maxSpeed.valB,
+        formattedDiff: metrics.maxSpeed.diffStr,
+        winner: getHighlightWinner(metrics.maxSpeed.highlight),
+        note: metrics.maxSpeed.highlight,
+      },
+      {
+        label: 'Stops Count',
+        formattedA: String(metrics.stopsCount.valA),
+        formattedB: String(metrics.stopsCount.valB),
+        formattedDiff: metrics.stopsCount.diffStr,
+        winner: getHighlightWinner(metrics.stopsCount.highlight),
+        note: metrics.stopsCount.highlight,
+      },
+      {
+        label: 'Total Stop Time',
+        formattedA: metrics.totalStopDuration.valA,
+        formattedB: metrics.totalStopDuration.valB,
+        formattedDiff: metrics.totalStopDuration.diffStr,
+        winner: getHighlightWinner(metrics.totalStopDuration.highlight),
+        note: metrics.totalStopDuration.highlight,
+      },
+      {
+        label: 'Travel Mode',
+        formattedA: metrics.travelMode.modeA,
+        formattedB: metrics.travelMode.modeB,
+        formattedDiff: metrics.travelMode.isSameMode ? 'Same Mode' : 'Different Modes',
+        winner: 'EQUAL',
+        note: '',
+      },
+      {
+        label: 'GPS Points Recorded',
+        formattedA: String(metrics.pointCount.countA),
+        formattedB: String(metrics.pointCount.countB),
+        formattedDiff: metrics.pointCount.diffPoints >= 0 ? `+${metrics.pointCount.diffPoints}` : String(metrics.pointCount.diffPoints),
+        winner: metrics.pointCount.diffPoints < 0 ? 'TRIP_A' : metrics.pointCount.diffPoints > 0 ? 'TRIP_B' : 'EQUAL',
+        note: '',
+      },
+    ];
 
     return (
-      <View style={styles.detailContainer}>
-        <View style={styles.detailHeader}>
-          <TouchableOpacity 
-            style={styles.backButton} 
-            onPress={handleCloseComparison}
-            activeOpacity={0.7}
-          >
-            <ArrowLeft size={20} color="#3b82f6" />
-            <Text style={styles.backButtonText}>Close Comparison</Text>
-          </TouchableOpacity>
-          <Text style={styles.detailTitle}>Trip Comparison</Text>
-        </View>
-
-        <ScrollView style={{ flex: 1, padding: 16 }} showsVerticalScrollIndicator={false}>
-          {/* Comparison Header Badge */}
-          <View style={styles.comparisonHeaderCard}>
-            <ArrowLeftRight size={24} color="#3b82f6" style={{ marginBottom: 8 }} />
-            <Text style={styles.comparisonHeaderTitle}>Comparing 2 Journeys</Text>
-            <Text style={styles.comparisonHeaderSub}>{summary}</Text>
+      <TripErrorBoundary onReset={handleCloseComparison}>
+        <View style={styles.detailContainer}>
+          <View style={styles.detailHeader}>
+            <TouchableOpacity 
+              style={styles.backButton} 
+              onPress={handleCloseComparison}
+              activeOpacity={0.7}
+            >
+              <ArrowLeft size={20} color="#3b82f6" />
+              <Text style={styles.backButtonText}>Close Comparison</Text>
+            </TouchableOpacity>
+            <Text style={styles.detailTitle}>Trip Comparison</Text>
           </View>
 
-          {/* Side by Side Trip Labels */}
-          <View style={styles.sideBySideHeader}>
-            <View style={[styles.sideCard, { borderColor: '#3b82f6' }]}>
-              <Text style={styles.sideBadge}>Trip A</Text>
-              <Text style={styles.sideDate}>{formatDate(tripA.trip.startTime)}</Text>
-              <Text style={styles.sideTime}>{formatTime(tripA.trip.startTime)}</Text>
+          <ScrollView style={{ flex: 1, padding: 16 }} showsVerticalScrollIndicator={false}>
+            {/* Comparison Header Badge */}
+            <View style={styles.comparisonHeaderCard}>
+              <ArrowLeftRight size={24} color="#3b82f6" style={{ marginBottom: 8 }} />
+              <Text style={styles.comparisonHeaderTitle}>Comparing 2 Journeys</Text>
+              <Text style={styles.comparisonHeaderSub}>{summaryText}</Text>
             </View>
 
-            <View style={[styles.sideCard, { borderColor: '#8b5cf6' }]}>
-              <Text style={[styles.sideBadge, { color: '#8b5cf6', backgroundColor: 'rgba(139, 92, 246, 0.15)' }]}>Trip B</Text>
-              <Text style={styles.sideDate}>{formatDate(tripB.trip.startTime)}</Text>
-              <Text style={styles.sideTime}>{formatTime(tripB.trip.startTime)}</Text>
-            </View>
-          </View>
-
-          {/* Metrics Comparison List */}
-          <Text style={styles.sectionTitle}>Detailed Comparison</Text>
-          {metrics.map((m, idx) => (
-            <View key={idx} style={styles.metricRowCard}>
-              <Text style={styles.metricRowLabel}>{m.label}</Text>
-              <View style={styles.metricValuesRow}>
-                <View style={styles.valCol}>
-                  <Text style={styles.valSub}>Trip A</Text>
-                  <Text style={styles.valText}>{m.formattedA}</Text>
-                </View>
-                <View style={styles.valCol}>
-                  <Text style={styles.valSub}>Trip B</Text>
-                  <Text style={styles.valText}>{m.formattedB}</Text>
-                </View>
+            {/* Side by Side Trip Labels */}
+            <View style={styles.sideBySideHeader}>
+              <View style={[styles.sideCard, { borderColor: '#3b82f6' }]}>
+                <Text style={styles.sideBadge}>Trip A</Text>
+                <Text style={styles.sideDate}>{reportA.dateStr}</Text>
+                <Text style={styles.sideTime}>{reportA.startTimeStr} - {reportA.endTimeStr}</Text>
               </View>
 
-              {/* Difference & Winner */}
-              <View style={styles.deltaBox}>
-                <Text style={styles.deltaText}>Difference: {m.formattedDiff}</Text>
-                {m.highlight !== 'EQUAL' && (
-                  <View style={[styles.winnerBadge, { backgroundColor: m.highlight === 'TRIP_A' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(139, 92, 246, 0.2)' }]}>
-                    <CheckCircle size={12} color={m.highlight === 'TRIP_A' ? '#3b82f6' : '#8b5cf6'} />
-                    <Text style={[styles.winnerText, { color: m.highlight === 'TRIP_A' ? '#3b82f6' : '#8b5cf6' }]}>
-                      {m.highlight === 'TRIP_A' ? 'Trip A Higher' : 'Trip B Higher'}
-                    </Text>
+              <View style={[styles.sideCard, { borderColor: '#8b5cf6' }]}>
+                <Text style={[styles.sideBadge, { color: '#8b5cf6', backgroundColor: 'rgba(139, 92, 246, 0.15)' }]}>Trip B</Text>
+                <Text style={styles.sideDate}>{reportB.dateStr}</Text>
+                <Text style={styles.sideTime}>{reportB.startTimeStr} - {reportB.endTimeStr}</Text>
+              </View>
+            </View>
+
+            {/* Metrics Comparison List */}
+            <Text style={styles.sectionTitle}>Detailed Comparison</Text>
+            {comparisonRows.map((m, idx) => (
+              <View key={idx} style={styles.metricRowCard}>
+                <Text style={styles.metricRowLabel}>{m.label}</Text>
+                <View style={styles.metricValuesRow}>
+                  <View style={styles.valCol}>
+                    <Text style={styles.valSub}>Trip A</Text>
+                    <Text style={styles.valText}>{m.formattedA}</Text>
                   </View>
-                )}
+                  <View style={styles.valCol}>
+                    <Text style={styles.valSub}>Trip B</Text>
+                    <Text style={styles.valText}>{m.formattedB}</Text>
+                  </View>
+                </View>
+
+                {/* Difference & Winner */}
+                <View style={styles.deltaBox}>
+                  <Text style={styles.deltaText}>Difference (B - A): {m.formattedDiff}</Text>
+                  {m.winner !== 'EQUAL' && (
+                    <View style={[styles.winnerBadge, { backgroundColor: m.winner === 'TRIP_A' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(139, 92, 246, 0.2)' }]}>
+                      <CheckCircle size={12} color={m.winner === 'TRIP_A' ? '#3b82f6' : '#8b5cf6'} />
+                      <Text style={[styles.winnerText, { color: m.winner === 'TRIP_A' ? '#3b82f6' : '#8b5cf6' }]}>
+                        {m.winner === 'TRIP_A' ? 'Trip A Higher' : 'Trip B Higher'}
+                      </Text>
+                    </View>
+                  )}
+                </View>
               </View>
-            </View>
-          ))}
-        </ScrollView>
+            ))}
+            <View style={{ height: 24 }} />
+          </ScrollView>
+        </View>
+      </TripErrorBoundary>
+    );
+  }
+
+  // Show loading indicator while fetching selected trip details
+  if (isLoadingDetails) {
+    return (
+      <View style={styles.emptyContainer}>
+        <ActivityIndicator size="large" color="#3b82f6" />
+        <Text style={[styles.loadingText, { marginTop: 12 }]}>Loading Trip Details...</Text>
       </View>
     );
   }
@@ -249,111 +400,124 @@ export default function HistoryList({ pastTrips = [], onTripDeleted }) {
     const currentPoint = selectedPoints[replayIndex] || null;
     const report = validateTripReport(selectedTrip, selectedStops, selectedPoints);
 
-    return (
-      <View style={styles.detailContainer}>
-        <View style={styles.detailHeader}>
-          <TouchableOpacity 
-            style={styles.backButton} 
-            onPress={handleCloseTripDetail}
-            activeOpacity={0.7}
-          >
-            <ArrowLeft size={20} color="#3b82f6" />
-            <Text style={styles.backButtonText}>Back to History</Text>
-          </TouchableOpacity>
-          <Text style={styles.detailTitle}>{formatDate(selectedTrip.startTime)}</Text>
-        </View>
+    const reportDistance = report.isValid ? report.distanceStr : formatDistance(selectedTrip.totalDistance || 0);
+    const reportDuration = report.isValid ? report.durationStr : formatDuration(0);
+    const reportAvgSpeed = report.isValid ? report.avgSpeedStr : '0.0 km/h';
+    const reportMaxSpeed = report.isValid ? report.maxSpeedStr : '0.0 km/h';
+    const reportStopsCount = report.isValid ? report.stopsCount : selectedStops.length;
+    const reportTotalDwell = report.isValid ? report.totalStopDurationStr : '0m';
+    const reportTravelMode = report.isValid ? report.travelMode : (selectedTrip.travelMode || 'UNKNOWN');
+    const reportPointsCount = report.isValid ? report.pointCount : selectedPoints.length;
 
-        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
-          <View style={styles.mapFrame}>
-            <MapSection
-              homeLocation={selectedTrip.homeLocation}
-              stops={selectedStops}
-              routePoints={selectedPoints}
-              replayMode={true}
-              replayCurrentIndex={replayIndex}
-              followMarker={followMarker}
-            />
+    return (
+      <TripErrorBoundary onReset={handleCloseTripDetail}>
+        <View style={styles.detailContainer}>
+          <View style={styles.detailHeader}>
+            <TouchableOpacity 
+              style={styles.backButton} 
+              onPress={handleCloseTripDetail}
+              activeOpacity={0.7}
+            >
+              <ArrowLeft size={20} color="#3b82f6" />
+              <Text style={styles.backButtonText}>Back to History</Text>
+            </TouchableOpacity>
+            <Text style={styles.detailTitle}>{formatDate(selectedTrip.startTime) || 'Trip Details'}</Text>
           </View>
 
-          {/* Replay Controls / Safe Empty Banner */}
-          {selectedPoints.length >= 2 ? (
-            <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
-              <TripReplayControls
-                isPlaying={isPlayingReplay}
-                onTogglePlay={handleTogglePlay}
-                onRestart={handleRestartReplay}
-                currentIndex={replayIndex}
-                totalPoints={selectedPoints.length}
-                onSeek={handleSeekReplay}
-                speedMultiplier={speedMultiplier}
-                onChangeSpeed={setSpeedMultiplier}
+          <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+            <View style={styles.mapFrame}>
+              <MapSection
+                homeLocation={selectedTrip.homeLocation}
+                stops={selectedStops}
+                routePoints={selectedPoints}
+                replayMode={true}
+                replayCurrentIndex={replayIndex}
                 followMarker={followMarker}
-                onToggleFollow={() => setFollowMarker(!followMarker)}
-                currentPoint={currentPoint}
-                totalDistanceKm={selectedTrip.totalDistance || 0}
               />
             </View>
-          ) : (
-            <View style={styles.legacyNotice}>
-              <AlertCircle size={16} color="#f59e0b" />
-              <Text style={styles.legacyNoticeText}>
-                Replay Unavailable: Not enough recorded GPS points for this trip.
-              </Text>
-            </View>
-          )}
 
-          {/* Detailed Trip Report Summary Card */}
-          <View style={styles.reportCard}>
-            <View style={styles.reportCardHeader}>
-              <TrendingUp size={18} color="#3b82f6" />
-              <Text style={styles.reportCardTitle}>Detailed Trip Report</Text>
-            </View>
-            <View style={styles.reportGrid}>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Distance</Text>
-                <Text style={styles.reportValue}>{formatDistance(report.totalDistanceKm)}</Text>
+            {/* Replay Controls / Safe Empty Banner */}
+            {selectedPoints.length >= 2 ? (
+              <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
+                <TripReplayControls
+                  isPlaying={isPlayingReplay}
+                  onTogglePlay={handleTogglePlay}
+                  onRestart={handleRestartReplay}
+                  currentIndex={replayIndex}
+                  totalPoints={selectedPoints.length}
+                  onSeek={handleSeekReplay}
+                  speedMultiplier={speedMultiplier}
+                  onChangeSpeed={setSpeedMultiplier}
+                  followMarker={followMarker}
+                  onToggleFollow={() => setFollowMarker(!followMarker)}
+                  currentPoint={currentPoint}
+                  totalDistanceKm={selectedTrip.totalDistance || 0}
+                />
               </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Duration</Text>
-                <Text style={styles.reportValue}>{formatDuration(report.durationMins)}</Text>
+            ) : (
+              <View style={styles.legacyNotice}>
+                <AlertCircle size={16} color="#f59e0b" />
+                <Text style={styles.legacyNoticeText}>
+                  Replay Unavailable: Not enough recorded GPS points for this trip.
+                </Text>
               </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Avg Speed</Text>
-                <Text style={styles.reportValue}>{report.avgSpeedKmH} km/h</Text>
-              </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Max Speed</Text>
-                <Text style={styles.reportValue}>{report.maxSpeedKmH} km/h</Text>
-              </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Stops Count</Text>
-                <Text style={styles.reportValue}>{report.stopsCount}</Text>
-              </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Total Dwell</Text>
-                <Text style={styles.reportValue}>{formatDuration(report.totalDwellMins)}</Text>
-              </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>Est. Mode</Text>
-                <Text style={styles.reportValue}>{report.travelMode}</Text>
-              </View>
-              <View style={styles.reportItem}>
-                <Text style={styles.reportLabel}>GPS Points</Text>
-                <Text style={styles.reportValue}>{report.gpsPointsCount}</Text>
-              </View>
-            </View>
-          </View>
+            )}
 
-          <View style={styles.analyticsFrame}>
-            <AnalyticsView
-              trip={selectedTrip}
-              stops={selectedStops}
-              routePoints={selectedPoints}
-              isTracking={false}
-            />
-          </View>
-        </ScrollView>
-      </View>
+            {/* Detailed Trip Report Summary Card */}
+            <View style={styles.reportCard}>
+              <View style={styles.reportCardHeader}>
+                <TrendingUp size={18} color="#3b82f6" />
+                <Text style={styles.reportCardTitle}>Detailed Trip Report</Text>
+              </View>
+              <View style={styles.reportGrid}>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Distance</Text>
+                  <Text style={styles.reportValue}>{reportDistance}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Duration</Text>
+                  <Text style={styles.reportValue}>{reportDuration}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Avg Speed</Text>
+                  <Text style={styles.reportValue}>{reportAvgSpeed}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Max Speed</Text>
+                  <Text style={styles.reportValue}>{reportMaxSpeed}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Stops Count</Text>
+                  <Text style={styles.reportValue}>{reportStopsCount}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Total Dwell</Text>
+                  <Text style={styles.reportValue}>{reportTotalDwell}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>Est. Mode</Text>
+                  <Text style={styles.reportValue}>{reportTravelMode}</Text>
+                </View>
+                <View style={styles.reportItem}>
+                  <Text style={styles.reportLabel}>GPS Points</Text>
+                  <Text style={styles.reportValue}>{reportPointsCount}</Text>
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.analyticsFrame}>
+              <AnalyticsView
+                trip={selectedTrip}
+                stops={selectedStops}
+                routePoints={selectedPoints}
+                isTracking={false}
+                embedded={true}
+                initialViewMode="trip"
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </TripErrorBoundary>
     );
   }
 
@@ -442,7 +606,7 @@ export default function HistoryList({ pastTrips = [], onTripDeleted }) {
           <Trash2 size={18} color="#ef4444" />
         </TouchableOpacity>
         
-        <ChevronRight size={18} color="#475569" style={styles.chevron} pointerEvents="none" />
+        <ChevronRight size={18} color="#475569" style={styles.chevron} />
       </View>
     );
   };
@@ -458,8 +622,12 @@ export default function HistoryList({ pastTrips = [], onTripDeleted }) {
       {comparisonTripA && (
         <View style={styles.compareBanner}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.compareBannerTitle}>Trip A Selected</Text>
-            <Text style={styles.compareBannerSub}>Select a second trip below to compare side-by-side.</Text>
+            <Text style={styles.compareBannerTitle}>
+              Trip A Selected ({formatDate(comparisonTripA.startTime)})
+            </Text>
+            <Text style={styles.compareBannerSub}>
+              Tap the ⇄ icon on a second trip below to compare side-by-side.
+            </Text>
           </View>
           <TouchableOpacity onPress={handleCloseComparison} style={styles.compareBannerClose}>
             <X size={18} color="#94a3b8" />
@@ -826,7 +994,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     borderTopWidth: 1,
     borderTopColor: '#334155',
-    pt: 8,
     paddingTop: 8,
     marginTop: 4,
   },

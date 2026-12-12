@@ -655,3 +655,61 @@ export class TripSegmentTracker {
   }
 }
 
+/**
+ * Ensures both foreground permission and device Location/GPS services are enabled.
+ * On Android, invokes Location.enableNetworkProviderAsync() so the user gets
+ * the native one-tap "Turn on Location" system dialog instead of swiping down Quick Settings.
+ * @returns {Promise<{ ready: boolean, reason?: string }>}
+ */
+export async function ensureLocationServicesReady() {
+  const { Platform, Alert, Linking } = require('react-native');
+  if (Platform.OS === 'web') {
+    return { ready: true };
+  }
+
+  const Location = require('expo-location');
+
+  try {
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert(
+        'Location Permission Required',
+        'Please allow location access for Travel Tracker so it can record your route.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) }
+        ]
+      );
+      return { ready: false, reason: 'PERMISSION_DENIED' };
+    }
+
+    let servicesEnabled = await Location.hasServicesEnabledAsync();
+    if (!servicesEnabled && Platform.OS === 'android' && typeof Location.enableNetworkProviderAsync === 'function') {
+      try {
+        await Location.enableNetworkProviderAsync();
+      } catch (e) {
+        // User dismissed/declined the Android location dialog
+      }
+      servicesEnabled = await Location.hasServicesEnabledAsync();
+    }
+
+    if (!servicesEnabled) {
+      Alert.alert(
+        'Device Location is Off',
+        'Please turn on your phone Location (GPS) to start tracking.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) }
+        ]
+      );
+      return { ready: false, reason: 'SERVICES_DISABLED' };
+    }
+
+    return { ready: true };
+  } catch (error) {
+    console.warn('ensureLocationServicesReady error:', error);
+    return { ready: false, reason: 'ERROR' };
+  }
+}
+
+

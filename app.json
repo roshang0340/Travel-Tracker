@@ -9,7 +9,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0f172a"
+      "backgroundColor": "#e0f7ff"
     },
     "ios": {
       "supportsTablet": true,
@@ -37,7 +37,7 @@
         "VIBRATE"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#1e293b",
+        "backgroundColor": "#f0f9ff",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -61,7 +61,8 @@
           "icon": "./assets/icon.png",
           "color": "#3b82f6"
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "extra": {
       "eas": {
