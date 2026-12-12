@@ -829,6 +829,12 @@ export default function App() {
                 routePoints={routePoints}
                 stops={stops}
                 isTracking={isTracking || isRecoveredPending}
+                onLocationFound={(coords) => {
+                  if (coords && typeof coords.lat === 'number' && typeof coords.lng === 'number') {
+                    setCurrentLocation(coords);
+                    startForegroundWatcher();
+                  }
+                }}
               />
             </View>
 

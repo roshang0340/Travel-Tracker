@@ -179,7 +179,11 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   scrubberTouchOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
