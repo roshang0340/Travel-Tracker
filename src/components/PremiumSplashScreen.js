@@ -11,7 +11,6 @@ import Svg, {
   Defs,
   LinearGradient,
   RadialGradient,
-  ClipPath,
   Stop,
   Rect,
   Path,
@@ -23,22 +22,26 @@ import Svg, {
 
 function setSvgAttr(node, attrs) {
   if (!node) return;
-  const domEl = node.elementRef && node.elementRef.current ? node.elementRef.current : null;
-  if (domEl && typeof domEl.setAttribute === 'function') {
-    Object.entries(attrs).forEach(([k, v]) => {
-      const domKey = k === 'strokeDashoffset' ? 'stroke-dashoffset' : k;
-      domEl.setAttribute(domKey, String(v));
-    });
-    return;
-  }
-  if (typeof node.setNativeProps === 'function') {
-    node.setNativeProps(attrs);
-  }
-  if (typeof node.setAttribute === 'function') {
-    Object.entries(attrs).forEach(([k, v]) => {
-      const domKey = k === 'strokeDashoffset' ? 'stroke-dashoffset' : k;
-      node.setAttribute(domKey, String(v));
-    });
+  try {
+    const domEl = node.elementRef && node.elementRef.current ? node.elementRef.current : null;
+    if (domEl && typeof domEl.setAttribute === 'function') {
+      Object.entries(attrs).forEach(([k, v]) => {
+        const domKey = k === 'strokeDashoffset' ? 'stroke-dashoffset' : k;
+        domEl.setAttribute(domKey, String(v));
+      });
+      return;
+    }
+    if (typeof node.setNativeProps === 'function') {
+      node.setNativeProps(attrs);
+    }
+    if (typeof node.setAttribute === 'function') {
+      Object.entries(attrs).forEach(([k, v]) => {
+        const domKey = k === 'strokeDashoffset' ? 'stroke-dashoffset' : k;
+        node.setAttribute(domKey, String(v));
+      });
+    }
+  } catch (e) {
+    // Prevent Fabric/native bridge crashes if ref updates during mount/unmount
   }
 }
 
@@ -190,7 +193,6 @@ export default function PremiumSplashScreen({
   const roadDrawAnim = useRef(new Animated.Value(0)).current;
   const roadShoulderRef = useRef(null);
   const roadSurfaceRef = useRef(null);
-  const roadDashClipRef = useRef(null);
   const ROAD_PATH_LENGTH = 540;
 
   // 4. Camper van movement along road
@@ -205,12 +207,10 @@ export default function PremiumSplashScreen({
   const pin3Scale = useRef(new Animated.Value(0)).current;
   const titlePinScale = useRef(new Animated.Value(0)).current;
 
-  // 6. Airplane flying across sky (GPU transform + JS dashed trail)
+  // 6. Airplane flying across sky (GPU transform + Animated.View dashed trail reveal)
   const planeProgress = useRef(new Animated.Value(0)).current;
   const planeTrailAnim = useRef(new Animated.Value(0)).current;
   const planeOpacity = useRef(new Animated.Value(0)).current;
-  const planeTrailRef = useRef(null);
-  const PLANE_TRAIL_LEN = 240;
 
   // 7. "Travel Tracker" title fade + scale
   const titleOpacity = useRef(new Animated.Value(0)).current;
@@ -262,16 +262,6 @@ export default function PremiumSplashScreen({
       const dashOffset = Math.round(ROAD_PATH_LENGTH * (1 - value));
       setSvgAttr(roadShoulderRef.current, { strokeDashoffset: dashOffset });
       setSvgAttr(roadSurfaceRef.current, { strokeDashoffset: dashOffset });
-
-      // Reveal white center dashes upward along with the black road
-      const clipH = Math.round(270 * value);
-      const clipY = 645 - clipH;
-      setSvgAttr(roadDashClipRef.current, { y: clipY, height: Math.max(0, clipH) });
-    });
-
-    // Airplane dashed flight trail listener (JS-driven so native Android & Web both receive callbacks)
-    const planeListenerId = planeTrailAnim.addListener(({ value }) => {
-      setSvgAttr(planeTrailRef.current, { width: Math.round(260 * value) });
     });
 
     // Subtle looping animations (loading shimmer & gentle distant birds)
@@ -485,7 +475,6 @@ export default function PremiumSplashScreen({
       clearTimeout(minTimer);
       clearTimeout(maxTimer);
       roadDrawAnim.removeListener(roadListenerId);
-      planeTrailAnim.removeListener(planeListenerId);
       mainSequence.stop();
       loaderLoop.stop();
       birdsDrift.stop();
@@ -515,9 +504,19 @@ export default function PremiumSplashScreen({
   const pin3Pos = projectSvg(242, 396);
   const vanRoadCenter = projectSvg(146, 538);
   const vanHeight = vanWidth * 0.72;
+  const roadMaxRevealHeight = Math.max(220, Math.ceil(safeHeight - projectSvg(242, 372).y));
+
+  const roadDashRevealHeight = roadDrawAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, roadMaxRevealHeight],
+  });
 
   // Airplane travels noticeably across the upper sky
   const planeSpan = Math.min(250, safeWidth * 0.68);
+  const planeTrailClipWidth = planeTrailAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, planeSpan],
+  });
   const planeTranslateX = planeProgress.interpolate({
     inputRange: [0, 1],
     outputRange: [-planeSpan * 0.62, planeSpan * 0.34],
@@ -700,12 +699,6 @@ export default function PremiumSplashScreen({
           viewBox="0 0 360 640"
           preserveAspectRatio="xMidYMid slice"
         >
-          <Defs>
-            <ClipPath id="roadDashRevealClip">
-              <Rect ref={roadDashClipRef} x="0" y="645" width="360" height="0" />
-            </ClipPath>
-          </Defs>
-
           {/* Progressive Road White Border (draws from bottom-left foreground up to horizon) */}
           <Path
             ref={roadShoulderRef}
@@ -729,32 +722,52 @@ export default function PremiumSplashScreen({
             strokeDasharray={`${ROAD_PATH_LENGTH}`}
             strokeDashoffset={ROAD_PATH_LENGTH}
           />
-
-          {/* White Dashed Center Lane Markings (revealed progressively along road) */}
-          <G clipPath="url(#roadDashRevealClip)">
-            <Path
-              d="M8 640 C122 574 288 524 276 460 C266 422 222 412 242 396"
-              fill="none"
-              stroke="#ffffff"
-              strokeWidth="3.6"
-              strokeDasharray="14 12"
-              strokeLinecap="round"
-            />
-          </G>
         </Svg>
+
+        {/* White Dashed Center Lane Markings (revealed upward smoothly without ClipPath mutations) */}
+        <Animated.View
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: roadDashRevealHeight,
+            overflow: 'hidden',
+          }}
+        >
+          <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: safeHeight }}>
+            <Svg
+              width="100%"
+              height="100%"
+              viewBox="0 0 360 640"
+              preserveAspectRatio="xMidYMid slice"
+            >
+              <Path
+                d="M8 640 C122 574 288 524 276 460 C266 422 222 412 242 396"
+                fill="none"
+                stroke="#ffffff"
+                strokeWidth="3.6"
+                strokeDasharray="14 12"
+                strokeLinecap="round"
+              />
+            </Svg>
+          </View>
+        </Animated.View>
       </Animated.View>
 
       {/* TOP & CENTER BRANDING: Airplane Flying Across Sky + "Travel Tracker" Logo & Name */}
       <View style={[styles.topCenterZone, { paddingTop: isCompact ? safeHeight * 0.065 : safeHeight * 0.095 }]}>
         {/* Top Section: Dashed Sky Flight Trail + Traveling Airplane */}
-        <View style={styles.skyStage}>
-          <Svg width={planeSpan} height={52} viewBox="0 0 260 52">
-            <Defs>
-              <ClipPath id="planeTrailRevealClip">
-                <Rect ref={planeTrailRef} x="0" y="0" width="0" height="52" />
-              </ClipPath>
-            </Defs>
-            <G clipPath="url(#planeTrailRevealClip)">
+        <View style={[styles.skyStage, { width: planeSpan, height: 52 }]}>
+          <Animated.View
+            style={{
+              width: planeTrailClipWidth,
+              height: 52,
+              overflow: 'hidden',
+              alignSelf: 'flex-start',
+            }}
+          >
+            <Svg width={planeSpan} height={52} viewBox="0 0 260 52">
               <Path
                 d="M16 42 Q120 10 228 20"
                 fill="none"
@@ -764,8 +777,8 @@ export default function PremiumSplashScreen({
                 strokeLinecap="round"
                 opacity="0.58"
               />
-            </G>
-          </Svg>
+            </Svg>
+          </Animated.View>
           <Animated.View
             style={[
               styles.planeActor,

@@ -944,20 +944,56 @@ export default function App() {
   };
 
   return (
-    <View style={styles.container}>
-      <SafeAreaView style={styles.container}>
-        <StatusBar
-          style={showSplash ? 'dark' : 'light'}
-          backgroundColor={showSplash ? '#e0f7ff' : '#0f172a'}
-        />
-        <View style={styles.screenContent}>
-          {renderScreen()}
-        </View>
-        <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
-      </SafeAreaView>
-      {showSplash && <PremiumSplashScreen onFinish={handleSplashFinish} isReady={isAppReady} />}
-    </View>
+    <AppErrorBoundary>
+      <View style={styles.container}>
+        <SafeAreaView style={styles.container}>
+          <StatusBar
+            style={showSplash ? 'dark' : 'light'}
+            backgroundColor={showSplash ? '#e0f7ff' : '#0f172a'}
+          />
+          <View style={styles.screenContent}>
+            {renderScreen()}
+          </View>
+          <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
+        </SafeAreaView>
+        {showSplash && <PremiumSplashScreen onFinish={handleSplashFinish} isReady={isAppReady} />}
+      </View>
+    </AppErrorBoundary>
   );
+}
+
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch(error) {
+    console.error('Unhandled Travel Tracker render error:', error);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#0f172a', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <Text style={{ color: '#f8fafc', fontSize: 18, fontWeight: '700', marginBottom: 8 }}>
+            Something went wrong
+          </Text>
+          <Text style={{ color: '#94a3b8', fontSize: 13, textAlign: 'center', marginBottom: 16 }}>
+            {String(this.state.error?.message || 'Unexpected UI error')}
+          </Text>
+          <TouchableOpacity
+            onPress={() => this.setState({ error: null })}
+            style={{ backgroundColor: '#2563eb', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 }}
+          >
+            <Text style={{ color: '#ffffff', fontWeight: '700' }}>Try Again</Text>
+          </TouchableOpacity>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 const styles = StyleSheet.create({

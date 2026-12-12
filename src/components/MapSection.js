@@ -1,8 +1,9 @@
-import React, { useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, Platform } from 'react-native';
-import { Home, MapPin, Eye } from 'lucide-react-native';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
+import { StyleSheet, Text, View, Platform, Image, TouchableOpacity, PanResponder } from 'react-native';
+import { Home, MapPin, Eye, Plus, Minus, Crosshair } from 'lucide-react-native';
+import Svg, { Polyline as SvgPolyline } from 'react-native-svg';
 
-// Try to import native maps, fall back if on web
+// Try to import native maps, fall back if unavailable or unconfigured on Android
 let MapView, Marker, Polyline;
 if (Platform.OS !== 'web') {
   try {
@@ -11,13 +12,319 @@ if (Platform.OS !== 'web') {
     Marker = Maps.Marker;
     Polyline = Maps.Polyline;
   } catch (e) {
-    console.warn('Native react-native-maps could not be loaded. Falling back to Web Leaflet map.', e);
+    console.warn('Native react-native-maps could not be loaded. Using OpenStreetMap fallback.', e);
   }
+}
+
+let Constants = null;
+try {
+  Constants = require('expo-constants').default;
+} catch {}
+
+function hasAndroidGoogleMapsKey() {
+  try {
+    const cfg = Constants?.expoConfig || Constants?.manifest2?.extra?.expoClient || Constants?.manifest;
+    return Boolean(cfg?.android?.config?.googleMaps?.apiKey);
+  } catch {
+    return false;
+  }
+}
+
+class MapErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error) {
+    console.warn('Native MapView crashed, switching to OpenStreetMap fallback:', error);
+  }
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
+
+const TILE_SIZE = 256;
+
+function latLngToWorldPx(lat, lng, zoom) {
+  const safeLat = Math.max(-85.0511, Math.min(85.0511, lat));
+  const scale = TILE_SIZE * Math.pow(2, zoom);
+  const x = ((lng + 180) / 360) * scale;
+  const sinLat = Math.sin((safeLat * Math.PI) / 180);
+  const y = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * scale;
+  return { x, y };
+}
+
+function worldPxToLatLng(px, py, zoom) {
+  const scale = TILE_SIZE * Math.pow(2, zoom);
+  const lng = (px / scale) * 360 - 180;
+  const n = Math.PI - (2 * Math.PI * py) / scale;
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return {
+    lat: Math.max(-85.0511, Math.min(85.0511, lat)),
+    lng: ((lng + 540) % 360) - 180,
+  };
 }
 
 const isValidCoord = (pt) => (
   Boolean(pt && typeof pt.lat === 'number' && !isNaN(pt.lat) && typeof pt.lng === 'number' && !isNaN(pt.lng))
 );
+
+function NativeOsmTileMap({
+  homeLocation,
+  currentLocation,
+  routePoints,
+  stops,
+  replayMode,
+  replayCurrentIndex,
+  followMarker,
+}) {
+  const defaultTarget = (replayMode && routePoints.length > 0 ? routePoints[0] : null)
+    || currentLocation
+    || homeLocation
+    || { lat: 12.9716, lng: 77.5946 };
+
+  const [zoom, setZoom] = useState(14);
+  const [center, setCenter] = useState({ lat: defaultTarget.lat, lng: defaultTarget.lng });
+  const [viewSize, setViewSize] = useState({ width: 340, height: 340 });
+  const hasCenteredRef = useRef(false);
+  const panStartPxRef = useRef(null);
+  const centerRef = useRef(center);
+  const zoomRef = useRef(zoom);
+
+  useEffect(() => { centerRef.current = center; }, [center]);
+  useEffect(() => { zoomRef.current = zoom; }, [zoom]);
+
+  // Auto-follow live GPS on first fix or replay active point
+  useEffect(() => {
+    if (replayMode && routePoints.length > 0 && followMarker) {
+      const idx = Math.max(0, Math.min(replayCurrentIndex, routePoints.length - 1));
+      const target = routePoints[idx];
+      if (isValidCoord(target)) {
+        setCenter({ lat: target.lat, lng: target.lng });
+      }
+      return;
+    }
+    if (!hasCenteredRef.current && (currentLocation || homeLocation || routePoints.length > 0)) {
+      const target = currentLocation || routePoints[0] || homeLocation;
+      if (isValidCoord(target)) {
+        hasCenteredRef.current = true;
+        setCenter({ lat: target.lat, lng: target.lng });
+      }
+    }
+  }, [currentLocation, homeLocation, routePoints, replayMode, replayCurrentIndex, followMarker]);
+
+  const panResponder = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderGrant: () => {
+      panStartPxRef.current = latLngToWorldPx(centerRef.current.lat, centerRef.current.lng, zoomRef.current);
+    },
+    onPanResponderMove: (_, gestureState) => {
+      if (!panStartPxRef.current) return;
+      const next = worldPxToLatLng(
+        panStartPxRef.current.x - gestureState.dx,
+        panStartPxRef.current.y - gestureState.dy,
+        zoomRef.current
+      );
+      setCenter(next);
+    },
+    onPanResponderRelease: () => {
+      panStartPxRef.current = null;
+    },
+  }), []);
+
+  const viewW = Math.max(100, viewSize.width);
+  const viewH = Math.max(100, viewSize.height);
+  const centerPx = latLngToWorldPx(center.lat, center.lng, zoom);
+  const originX = centerPx.x - viewW / 2;
+  const originY = centerPx.y - viewH / 2;
+
+  const projectPoint = (pt) => {
+    const wp = latLngToWorldPx(pt.lat, pt.lng, zoom);
+    return { x: wp.x - originX, y: wp.y - originY };
+  };
+
+  // Build visible OSM tiles
+  const nTiles = Math.pow(2, zoom);
+  const minTx = Math.floor(originX / TILE_SIZE);
+  const maxTx = Math.floor((originX + viewW) / TILE_SIZE);
+  const minTy = Math.floor(originY / TILE_SIZE);
+  const maxTy = Math.floor((originY + viewH) / TILE_SIZE);
+  const tiles = [];
+  for (let tx = minTx; tx <= maxTx; tx++) {
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      if (ty < 0 || ty >= nTiles) continue;
+      const wrappedTx = ((tx % nTiles) + nTiles) % nTiles;
+      tiles.push({
+        key: `${zoom}_${tx}_${ty}`,
+        left: tx * TILE_SIZE - originX,
+        top: ty * TILE_SIZE - originY,
+        uri: `https://tile.openstreetmap.org/${zoom}/${wrappedTx}/${ty}.png`,
+      });
+    }
+  }
+
+  const fullSvgPoints = routePoints
+    .map(projectPoint)
+    .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    .join(' ');
+
+  const safeReplayIdx = routePoints.length > 0
+    ? Math.max(0, Math.min(replayCurrentIndex, routePoints.length - 1))
+    : 0;
+  const activeReplayPoint = replayMode && routePoints.length > 0 ? routePoints[safeReplayIdx] : null;
+  const progressSvgPoints = replayMode && routePoints.length > 1
+    ? routePoints.slice(0, safeReplayIdx + 1).map(projectPoint).map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+    : '';
+
+  const recenterMap = () => {
+    const target = activeReplayPoint || currentLocation || routePoints[0] || homeLocation || { lat: 12.9716, lng: 77.5946 };
+    setCenter({ lat: target.lat, lng: target.lng });
+  };
+
+  return (
+    <View style={styles.webContainer}>
+      <View style={styles.webMapHeader}>
+        <Eye size={14} color="#94a3b8" />
+        <Text style={styles.webMapHeaderTitle}>
+          {replayMode ? 'Journey Replay Map (OpenStreetMap)' : 'Live Interactive Map (OpenStreetMap)'}
+        </Text>
+      </View>
+      <View
+        style={styles.mapContainerOuter}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width > 0 && height > 0) setViewSize({ width, height });
+        }}
+        {...panResponder.panHandlers}
+      >
+        {tiles.map((t) => (
+          <Image
+            key={t.key}
+            source={{ uri: t.uri, headers: { 'User-Agent': 'TravelTrackerApp/1.0' } }}
+            style={{
+              position: 'absolute',
+              left: t.left,
+              top: t.top,
+              width: TILE_SIZE,
+              height: TILE_SIZE,
+            }}
+            resizeMode="cover"
+          />
+        ))}
+
+        {/* Route & Replay Polylines */}
+        {(routePoints.length > 1) && (
+          <Svg width={viewW} height={viewH} style={StyleSheet.absoluteFill} pointerEvents="none">
+            <SvgPolyline
+              points={fullSvgPoints}
+              fill="none"
+              stroke={replayMode ? 'rgba(59, 130, 246, 0.55)' : '#2563eb'}
+              strokeWidth={4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            {replayMode && safeReplayIdx > 0 && progressSvgPoints.length > 0 && (
+              <SvgPolyline
+                points={progressSvgPoints}
+                fill="none"
+                stroke="#06b6d4"
+                strokeWidth={5.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+          </Svg>
+        )}
+
+        {/* Home Pin */}
+        {homeLocation && (() => {
+          const p = projectPoint(homeLocation);
+          return (
+            <View style={[styles.nativePinAnchor, { left: p.x - 14, top: p.y - 14 }]} pointerEvents="none">
+              <View style={[styles.markerContainer, styles.homeMarker, { padding: 4 }]}>
+                <Home size={13} color="#fff" />
+              </View>
+            </View>
+          );
+        })()}
+
+        {/* Stops Pins */}
+        {stops.map((stop, idx) => {
+          const p = projectPoint(stop);
+          return (
+            <View key={stop.id || idx} style={[styles.nativePinAnchor, { left: p.x - 12, top: p.y - 12 }]} pointerEvents="none">
+              <View style={[styles.markerContainer, styles.stopMarker, { padding: 3 }]}>
+                <MapPin size={12} color="#fff" />
+              </View>
+            </View>
+          );
+        })}
+
+        {/* Replay Start / Finish / Moving Marker */}
+        {replayMode && routePoints.length > 0 && (() => {
+          const sp = projectPoint(routePoints[0]);
+          const fp = routePoints.length > 1 ? projectPoint(routePoints[routePoints.length - 1]) : null;
+          const rp = activeReplayPoint ? projectPoint(activeReplayPoint) : null;
+          return (
+            <>
+              <View style={[styles.nativePinAnchor, { left: sp.x - 11, top: sp.y - 11 }]} pointerEvents="none">
+                <View style={[styles.markerContainer, styles.startMarker]}>
+                  <Text style={styles.startMarkerText}>A</Text>
+                </View>
+              </View>
+              {fp && (
+                <View style={[styles.nativePinAnchor, { left: fp.x - 11, top: fp.y - 11 }]} pointerEvents="none">
+                  <View style={[styles.markerContainer, styles.finishMarker]}>
+                    <Text style={styles.startMarkerText}>B</Text>
+                  </View>
+                </View>
+              )}
+              {rp && (
+                <View style={[styles.nativePinAnchor, { left: rp.x - 13, top: rp.y - 13 }]} pointerEvents="none">
+                  <View style={styles.replayMarkerOuter}>
+                    <View style={styles.replayMarkerInner} />
+                  </View>
+                </View>
+              )}
+            </>
+          );
+        })()}
+
+        {/* Live GPS Dot */}
+        {!replayMode && currentLocation && (() => {
+          const lp = projectPoint(currentLocation);
+          return (
+            <View style={[styles.nativePinAnchor, { left: lp.x - 12, top: lp.y - 12 }]} pointerEvents="none">
+              <View style={styles.liveMarkerOuter}>
+                <View style={styles.liveMarkerInner} />
+              </View>
+            </View>
+          );
+        })()}
+
+        {/* Zoom & Recenter Controls */}
+        <View style={styles.nativeMapControls}>
+          <TouchableOpacity style={styles.nativeMapBtn} onPress={() => setZoom((z) => Math.min(18, z + 1))} activeOpacity={0.8}>
+            <Plus size={16} color="#f8fafc" />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.nativeMapBtn} onPress={() => setZoom((z) => Math.max(3, z - 1))} activeOpacity={0.8}>
+            <Minus size={16} color="#f8fafc" />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.nativeMapBtn} onPress={recenterMap} activeOpacity={0.8}>
+            <Crosshair size={15} color="#38bdf8" />
+          </TouchableOpacity>
+        </View>
+      </View>
+    </View>
+  );
+}
 
 export default function MapSection({
   homeLocation,
@@ -324,8 +631,28 @@ export default function MapSection({
     };
   }, []);
 
-  if (Platform.OS !== 'web' && MapView) {
-    // NATIVE GOOGLE MAPS
+  if (Platform.OS !== 'web') {
+    const fallbackOsmMap = (
+      <NativeOsmTileMap
+        homeLocation={safeHomeLocation}
+        currentLocation={safeCurrentLocation}
+        routePoints={safeRoutePoints}
+        stops={safeStops}
+        replayMode={replayMode}
+        replayCurrentIndex={replayCurrentIndex}
+        followMarker={followMarker}
+      />
+    );
+
+    const canUseNativeMapView = Boolean(
+      MapView && (Platform.OS === 'ios' || hasAndroidGoogleMapsKey())
+    );
+
+    if (!canUseNativeMapView) {
+      return fallbackOsmMap;
+    }
+
+    // NATIVE APPLE/GOOGLE MAPS (only when API key / Apple Maps provider is available)
     const initialRegion = (replayMode && safeRoutePoints.length > 0 ? safeRoutePoints[0] : null)
       || safeCurrentLocation
       || safeHomeLocation
@@ -345,7 +672,8 @@ export default function MapSection({
       : [];
 
     return (
-      <View style={styles.container}>
+      <MapErrorBoundary fallback={fallbackOsmMap}>
+        <View style={styles.container}>
         <MapView
           ref={mapRef}
           style={styles.map}
@@ -456,6 +784,7 @@ export default function MapSection({
           )}
         </MapView>
       </View>
+      </MapErrorBoundary>
     );
   }
 
@@ -577,5 +906,27 @@ const styles = StyleSheet.create({
     position: 'relative',
     minHeight: 250,
     backgroundColor: '#0f172a',
-  }
+    overflow: 'hidden',
+  },
+  nativePinAnchor: {
+    position: 'absolute',
+    zIndex: 5,
+  },
+  nativeMapControls: {
+    position: 'absolute',
+    right: 12,
+    top: 12,
+    zIndex: 10,
+    gap: 8,
+  },
+  nativeMapBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });
